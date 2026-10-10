@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Box,
   Typography,
@@ -21,18 +21,27 @@ import {
   Select,
   MenuItem,
   FormControl,
+  InputLabel,
   Tabs,
   Tab,
   Tooltip,
+  Checkbox,
+  Switch,
+  FormControlLabel,
+  Dialog,
+  DialogTitle,
+  DialogContent,
+  DialogContentText,
+  DialogActions,
 } from '@mui/material';
 import {
   Add, Search, NotificationsNone, PersonPin, SwapHoriz,
-  Edit, Save, Close, GroupsOutlined,
+  Edit, Save, Close, GroupsOutlined, DeleteOutline,
 } from '@mui/icons-material';
 
 import { tokens, avatarColor } from '../config/theme';
 import { collectorsService } from '../services/collectorsService';
-import type { Collector, MemberForReassign } from '../services/collectorsService';
+import type { Collector, CollectorMember, ReassignResult } from '../services/collectorsService';
 
 const inputSx = {
   '& .MuiOutlinedInput-root': {
@@ -44,8 +53,23 @@ const inputSx = {
   },
 };
 
+const headCellSx = {
+  fontWeight: 700,
+  fontSize: '0.72rem',
+  color: tokens.color.textMuted,
+  textTransform: 'uppercase' as const,
+  borderBottom: `2px solid ${tokens.color.border}`,
+};
+
 const getInitials = (name: string) =>
   name.split(' ').slice(0, 2).map((n) => n.charAt(0).toUpperCase()).join('');
+
+interface ConfirmState {
+  title: string;
+  message: string;
+  confirmLabel: string;
+  onConfirm: () => Promise<void>; // throw to show the error inside the dialog
+}
 
 export default function CollectorsPage() {
   const [tab, setTab] = useState<'collectors' | 'reassign'>('collectors');
@@ -54,6 +78,7 @@ export default function CollectorsPage() {
   const [collectors, setCollectors] = useState<Collector[]>([]);
   const [collectorsLoading, setCollectorsLoading] = useState(true);
   const [collectorsError, setCollectorsError] = useState<string | null>(null);
+  const [listSuccess, setListSuccess] = useState<string | null>(null);
 
   const [newName, setNewName] = useState('');
   const [newPhone, setNewPhone] = useState('');
@@ -61,58 +86,83 @@ export default function CollectorsPage() {
   const [createError, setCreateError] = useState<string | null>(null);
   const [createSuccess, setCreateSuccess] = useState<string | null>(null);
 
-  // ── Inline edit collector (name / phone) ────────────────────────────────
+  // ── Inline edit collector ───────────────────────────────────────────────
   const [editingId, setEditingId] = useState<number | null>(null);
   const [editName, setEditName] = useState('');
   const [editPhone, setEditPhone] = useState('');
+  const [editActive, setEditActive] = useState(true);
   const [editLoading, setEditLoading] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
 
-  // ── Bulk "move all members" per collector ───────────────────────────────
-  const [bulkTargetByCollector, setBulkTargetByCollector] = useState<{ [id: number]: number }>({});
-  const [bulkLoading, setBulkLoading] = useState<{ [id: number]: boolean }>({});
-  const [bulkError, setBulkError] = useState<{ [id: number]: string | null }>({});
-  const [bulkSuccess, setBulkSuccess] = useState<string | null>(null);
+  // ── Confirm dialog (delete collector / move all) ────────────────────────
+  const [confirm, setConfirm] = useState<ConfirmState | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
+  const [confirmError, setConfirmError] = useState<string | null>(null);
 
-  // ── Reassign members (single) tab ───────────────────────────────────────
-  const [members, setMembers] = useState<MemberForReassign[]>([]);
+  // ── Reassign tab ────────────────────────────────────────────────────────
+  const [selectedCollectorId, setSelectedCollectorId] = useState<number | ''>('');
+  const [members, setMembers] = useState<CollectorMember[]>([]);
   const [membersLoading, setMembersLoading] = useState(false);
   const [membersError, setMembersError] = useState<string | null>(null);
   const [memberSearch, setMemberSearch] = useState('');
-  const [pendingCollectorByMember, setPendingCollectorByMember] = useState<{ [id: number]: number }>({});
-  const [reassignLoading, setReassignLoading] = useState<{ [id: number]: boolean }>({});
-  const [reassignError, setReassignError] = useState<{ [id: number]: string | null }>({});
-  const [reassignSuccess, setReassignSuccess] = useState<string | null>(null);
+  const [debouncedSearch, setDebouncedSearch] = useState('');
+  const [checked, setChecked] = useState<Set<number>>(new Set());
+  const [pending, setPending] = useState<{ [memberId: number]: number }>({}); // one-by-one edits
+  const [bulkTarget, setBulkTarget] = useState<number | ''>('');
+  const [actionLoading, setActionLoading] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [actionSuccess, setActionSuccess] = useState<string | null>(null);
+  const [emptyNotice, setEmptyNotice] = useState<Collector | null>(null);
+  const requestCounter = useRef(0);
 
+  const selectedCollector = collectors.find((c) => c.id === selectedCollectorId) || null;
+  const targetOptions = collectors.filter((c) => c.is_active !== false && c.id !== selectedCollectorId);
+  const pendingCount = Object.keys(pending).length;
+
+  // ── Loading ─────────────────────────────────────────────────────────────
   useEffect(() => { loadCollectors(); }, []);
-  useEffect(() => { if (tab === 'reassign') loadMembers(); }, [tab]);
 
-  const loadCollectors = async () => {
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedSearch(memberSearch.trim()), 400);
+    return () => clearTimeout(t);
+  }, [memberSearch]);
+
+  useEffect(() => {
+    if (tab !== 'reassign' || selectedCollectorId === '') return;
+    loadCollectorMembers(selectedCollectorId, debouncedSearch);
+  }, [tab, selectedCollectorId, debouncedSearch]);
+
+  const loadCollectors = async (quiet = false) => {
     try {
-      setCollectorsLoading(true);
+      if (!quiet) setCollectorsLoading(true);
       setCollectorsError(null);
-      const data = await collectorsService.getCollectors(false); // show all, active + inactive
+      const data = await collectorsService.getCollectors(false); // active + inactive
       setCollectors(data);
     } catch (err: any) {
       setCollectorsError(err.message || 'Failed to load collectors');
     } finally {
-      setCollectorsLoading(false);
+      if (!quiet) setCollectorsLoading(false);
     }
   };
 
-  const loadMembers = async (search?: string) => {
+  const loadCollectorMembers = async (collectorId: number, search: string) => {
+    const myRequest = ++requestCounter.current;
     try {
       setMembersLoading(true);
       setMembersError(null);
-      const data = await collectorsService.getAllMembers(search);
-      setMembers(data);
+      const data = await collectorsService.getCollectorMembers(collectorId, search || undefined);
+      if (myRequest !== requestCounter.current) return; // a newer request replaced this one
+      setMembers(data.results);
     } catch (err: any) {
+      if (myRequest !== requestCounter.current) return;
       setMembersError(err.message || 'Failed to load members');
+      setMembers([]);
     } finally {
-      setMembersLoading(false);
+      if (myRequest === requestCounter.current) setMembersLoading(false);
     }
   };
 
+  // ── Create / edit collector ─────────────────────────────────────────────
   const handleCreateCollector = async () => {
     if (!newName.trim()) {
       setCreateError('Name is required.');
@@ -125,7 +175,7 @@ export default function CollectorsPage() {
         name: newName.trim(),
         phone_number: newPhone.trim() || undefined,
       });
-      setCollectors((prev) => [...prev, collector]);
+      setCollectors((prev) => [...prev, { ...collector, members_count: collector.members_count ?? 0 }]);
       setNewName('');
       setNewPhone('');
       setCreateSuccess(`Collector "${collector.name}" added.`);
@@ -137,11 +187,11 @@ export default function CollectorsPage() {
     }
   };
 
-  // ── Edit collector handlers ──────────────────────────────────────────────
   const startEdit = (collector: Collector) => {
     setEditingId(collector.id);
     setEditName(collector.name);
     setEditPhone(collector.phone_number || '');
+    setEditActive(collector.is_active !== false);
     setEditError(null);
   };
 
@@ -161,6 +211,7 @@ export default function CollectorsPage() {
       const updated = await collectorsService.updateCollector(collectorId, {
         name: editName.trim(),
         phone_number: editPhone.trim() || undefined,
+        is_active: editActive,
       });
       setCollectors((prev) => prev.map((c) => (c.id === collectorId ? { ...c, ...updated } : c)));
       setEditingId(null);
@@ -171,83 +222,169 @@ export default function CollectorsPage() {
     }
   };
 
-  // ── Bulk reassign-all-members handlers ──────────────────────────────────
-  const handleBulkTargetChange = (collectorId: number, targetId: number) => {
-    setBulkTargetByCollector((prev) => ({ ...prev, [collectorId]: targetId }));
-    setBulkError((prev) => ({ ...prev, [collectorId]: null }));
+  // ── Confirm dialog helpers ──────────────────────────────────────────────
+  const openConfirm = (state: ConfirmState) => {
+    setConfirmError(null);
+    setConfirm(state);
   };
 
-  const handleBulkMove = async (collector: Collector) => {
-    const targetId = bulkTargetByCollector[collector.id];
-    if (!targetId || targetId === collector.id) {
-      setBulkError((prev) => ({ ...prev, [collector.id]: 'Pick a different collector to move people to.' }));
-      return;
-    }
+  const closeConfirm = () => {
+    if (confirmBusy) return;
+    setConfirm(null);
+    setConfirmError(null);
+  };
+
+  const runConfirm = async () => {
+    if (!confirm) return;
     try {
-      setBulkLoading((prev) => ({ ...prev, [collector.id]: true }));
-      setBulkError((prev) => ({ ...prev, [collector.id]: null }));
-      const { movedCount, failed } = await collectorsService.bulkReassignCollector(collector.id, targetId);
-      const targetName = collectors.find((c) => c.id === targetId)?.name || 'the selected collector';
-
-      if (movedCount === 0 && failed.length === 0) {
-        setBulkSuccess(`${collector.name} has no members attached — nothing to move.`);
-      } else if (failed.length === 0) {
-        setBulkSuccess(`Moved ${movedCount} member${movedCount !== 1 ? 's' : ''} from ${collector.name} to ${targetName}.`);
-      } else {
-        setBulkError((prev) => ({
-          ...prev,
-          [collector.id]: `Moved ${movedCount}, but ${failed.length} failed. Try again for the rest.`,
-        }));
-      }
-      setTimeout(() => setBulkSuccess(null), 5000);
-
-      // Refresh the reassign tab's member list if it's already loaded
-      if (members.length > 0) loadMembers(memberSearch || undefined);
+      setConfirmBusy(true);
+      setConfirmError(null);
+      await confirm.onConfirm();
+      setConfirm(null);
     } catch (err: any) {
-      setBulkError((prev) => ({ ...prev, [collector.id]: err.message || 'Failed to move members' }));
+      setConfirmError(err.message || 'Action failed');
     } finally {
-      setBulkLoading((prev) => ({ ...prev, [collector.id]: false }));
+      setConfirmBusy(false);
     }
   };
 
-  // ── Single reassign handlers (Reassign Members tab) ─────────────────────
-  const handlePendingChange = (memberId: number, collectorId: number) => {
-    setPendingCollectorByMember((prev) => ({ ...prev, [memberId]: collectorId }));
-    setReassignError((prev) => ({ ...prev, [memberId]: null }));
+  // ── Delete collector ────────────────────────────────────────────────────
+  const askDelete = (collector: Collector) => {
+    openConfirm({
+      title: `Delete "${collector.name}"?`,
+      message: 'This collector has no members, so it can be deleted. This cannot be undone.',
+      confirmLabel: 'Delete',
+      onConfirm: async () => {
+        await collectorsService.deleteCollector(collector.id); // server refuses if members exist
+        setCollectors((prev) => prev.filter((c) => c.id !== collector.id));
+        if (selectedCollectorId === collector.id) {
+          setSelectedCollectorId('');
+          setMembers([]);
+        }
+        setEmptyNotice(null);
+        setListSuccess(`Collector "${collector.name}" deleted.`);
+        setTimeout(() => setListSuccess(null), 5000);
+      },
+    });
   };
 
-  const handleReassign = async (member: MemberForReassign) => {
-    const newCollectorId = pendingCollectorByMember[member.id];
-    if (!newCollectorId || newCollectorId === member.collector_id) {
-      setReassignError((prev) => ({ ...prev, [member.id]: 'Pick a different collector first.' }));
-      return;
-    }
+  // ── Reassign tab handlers ───────────────────────────────────────────────
+  const goManageMembers = (collectorId: number) => {
+    handleSelectCollector(collectorId);
+    setTab('reassign');
+  };
+
+  const handleSelectCollector = (collectorId: number | '') => {
+    setSelectedCollectorId(collectorId);
+    setMembers([]);
+    setChecked(new Set());
+    setPending({});
+    setMemberSearch('');
+    setDebouncedSearch('');
+    setBulkTarget('');
+    setActionError(null);
+    setActionSuccess(null);
+    setEmptyNotice(null);
+  };
+
+  const toggleChecked = (memberId: number) => {
+    setChecked((prev) => {
+      const next = new Set(prev);
+      if (next.has(memberId)) next.delete(memberId);
+      else next.add(memberId);
+      return next;
+    });
+  };
+
+  const allVisibleChecked = members.length > 0 && members.every((m) => checked.has(m.id));
+  const someVisibleChecked = members.some((m) => checked.has(m.id)) && !allVisibleChecked;
+
+  const toggleAllVisible = () => {
+    setChecked((prev) => {
+      const next = new Set(prev);
+      if (allVisibleChecked) members.forEach((m) => next.delete(m.id));
+      else members.forEach((m) => next.add(m.id));
+      return next;
+    });
+  };
+
+  const handlePendingChange = (memberId: number, value: number | '') => {
+    setPending((prev) => {
+      const next = { ...prev };
+      if (value === '') delete next[memberId];
+      else next[memberId] = value;
+      return next;
+    });
+  };
+
+  // After any successful move: refresh counts + members, show the result.
+  const afterMove = async (source: Collector, result: ReassignResult, message: string) => {
+    setActionSuccess(message);
+    setTimeout(() => setActionSuccess(null), 6000);
+    setChecked(new Set());
+    setPending({});
+    await Promise.all([loadCollectors(true), loadCollectorMembers(source.id, debouncedSearch)]);
+    setEmptyNotice(result.remaining_members === 0 ? source : null);
+  };
+
+  // Run a move; on failure show the server message and refresh (the list may be stale).
+  const runMove = async (source: Collector, move: () => Promise<ReassignResult>, message: (r: ReassignResult) => string) => {
     try {
-      setReassignLoading((prev) => ({ ...prev, [member.id]: true }));
-      setReassignError((prev) => ({ ...prev, [member.id]: null }));
-      const updated = await collectorsService.reassignMemberCollector(member.id, newCollectorId);
-      setMembers((prev) => prev.map((m) => (m.id === member.id ? { ...m, ...updated } : m)));
-      setPendingCollectorByMember((prev) => {
-        const next = { ...prev };
-        delete next[member.id];
-        return next;
-      });
-      setReassignSuccess(`${updated.full_name} moved to ${updated.collector_name}.`);
-      setTimeout(() => setReassignSuccess(null), 4000);
+      setActionLoading(true);
+      setActionError(null);
+      const result = await move();
+      await afterMove(source, result, message(result));
     } catch (err: any) {
-      setReassignError((prev) => ({ ...prev, [member.id]: err.message || 'Failed to reassign' }));
+      setActionError(err.message || 'Failed to move members');
+      setChecked(new Set());
+      setPending({});
+      await Promise.all([loadCollectors(true), loadCollectorMembers(source.id, debouncedSearch)]);
     } finally {
-      setReassignLoading((prev) => ({ ...prev, [member.id]: false }));
+      setActionLoading(false);
     }
   };
 
-  const filteredMembers = memberSearch.trim()
-    ? members.filter(
-        (m) =>
-          m.full_name.toLowerCase().includes(memberSearch.toLowerCase()) ||
-          m.membership_id.toLowerCase().includes(memberSearch.toLowerCase())
-      )
-    : members;
+  const targetName = (id: number | '') => collectors.find((c) => c.id === id)?.name || 'the selected collector';
+  const plural = (n: number) => `${n} member${n !== 1 ? 's' : ''}`;
+
+  const handleMoveSelected = () => {
+    if (!selectedCollector || bulkTarget === '' || checked.size === 0) return;
+    const to = bulkTarget;
+    runMove(
+      selectedCollector,
+      () => collectorsService.moveSelectedMembers(selectedCollector.id, to, Array.from(checked)),
+      (r) => `Moved ${plural(r.moved)} from ${selectedCollector.name} to ${targetName(to)}.`
+    );
+  };
+
+  const handleMoveAll = () => {
+    if (!selectedCollector || bulkTarget === '') return;
+    const source = selectedCollector;
+    const to = bulkTarget;
+    const total = source.members_count ?? members.length;
+    openConfirm({
+      title: `Move all members of "${source.name}"?`,
+      message: `All ${plural(total)} (including inactive ones, and any hidden by the search) will move to ${targetName(to)}.`,
+      confirmLabel: 'Move all',
+      onConfirm: async () => {
+        const result = await collectorsService.moveAllMembers(source.id, to);
+        await afterMove(source, result, `Moved ${plural(result.moved)} from ${source.name} to ${targetName(to)}.`);
+      },
+    });
+  };
+
+  const handleSavePending = () => {
+    if (!selectedCollector || pendingCount === 0) return;
+    const moves = Object.entries(pending).map(([memberId, collectorId]) => ({
+      member_id: Number(memberId),
+      collector_id: collectorId,
+    }));
+    runMove(
+      selectedCollector,
+      () => collectorsService.moveEachMember(selectedCollector.id, moves),
+      (r) => `Saved. Moved ${plural(r.moved)} out of ${selectedCollector.name}.`
+    );
+  };
 
   return (
     <Box sx={{ minHeight: '100vh', bgcolor: tokens.color.bg, fontFamily: tokens.font.base }}>
@@ -279,12 +416,9 @@ export default function CollectorsPage() {
           <Tab label="Reassign Members" value="reassign" icon={<SwapHoriz sx={{ fontSize: 18 }} />} iconPosition="start" />
         </Tabs>
 
-        {/* ════════════════════════════════════════════════════════════ */}
-        {/* COLLECTORS TAB                                                */}
-        {/* ════════════════════════════════════════════════════════════ */}
+        {/* ════════════════════════ COLLECTORS TAB ════════════════════════ */}
         {tab === 'collectors' && (
           <>
-            {/* Create collector card */}
             <Card sx={{ borderRadius: tokens.radius.xl, p: 2.5, mb: 2.5, boxShadow: tokens.shadow.card }}>
               <Typography sx={{ fontWeight: 700, fontSize: '0.95rem', color: tokens.color.textDark, mb: 1.5 }}>
                 Add a Collector
@@ -335,9 +469,8 @@ export default function CollectorsPage() {
               </Box>
             </Card>
 
-            {/* Collectors list */}
-            {bulkSuccess && (
-              <Alert severity="success" sx={{ mb: 2, borderRadius: tokens.radius.md }}>{bulkSuccess}</Alert>
+            {listSuccess && (
+              <Alert severity="success" sx={{ mb: 2, borderRadius: tokens.radius.md }}>{listSuccess}</Alert>
             )}
             {collectorsError && (
               <Alert severity="error" sx={{ mb: 2, borderRadius: tokens.radius.md }}>{collectorsError}</Alert>
@@ -363,16 +496,18 @@ export default function CollectorsPage() {
                   <Table>
                     <TableHead>
                       <TableRow sx={{ background: tokens.color.surfaceAlt }}>
-                        <TableCell sx={{ fontWeight: 700, fontSize: '0.72rem', color: tokens.color.textMuted, textTransform: 'uppercase', borderBottom: `2px solid ${tokens.color.border}` }}>Collector</TableCell>
-                        <TableCell sx={{ fontWeight: 700, fontSize: '0.72rem', color: tokens.color.textMuted, textTransform: 'uppercase', borderBottom: `2px solid ${tokens.color.border}` }}>Phone</TableCell>
-                        <TableCell align="center" sx={{ fontWeight: 700, fontSize: '0.72rem', color: tokens.color.textMuted, textTransform: 'uppercase', borderBottom: `2px solid ${tokens.color.border}` }}>Status</TableCell>
-                        <TableCell sx={{ fontWeight: 700, fontSize: '0.72rem', color: tokens.color.textMuted, textTransform: 'uppercase', borderBottom: `2px solid ${tokens.color.border}` }}>Move All Members To</TableCell>
-                        <TableCell align="center" sx={{ fontWeight: 700, fontSize: '0.72rem', color: tokens.color.textMuted, textTransform: 'uppercase', borderBottom: `2px solid ${tokens.color.border}` }}>Edit</TableCell>
+                        <TableCell sx={headCellSx}>Collector</TableCell>
+                        <TableCell sx={headCellSx}>Phone</TableCell>
+                        <TableCell align="center" sx={headCellSx}>Members</TableCell>
+                        <TableCell align="center" sx={headCellSx}>Status</TableCell>
+                        <TableCell align="center" sx={headCellSx}>Actions</TableCell>
                       </TableRow>
                     </TableHead>
                     <TableBody>
                       {collectors.map((c, idx) => {
                         const isEditing = editingId === c.id;
+                        const count = c.members_count ?? 0;
+                        const hasMembers = count > 0;
                         return (
                           <TableRow key={c.id} sx={{ background: idx % 2 === 0 ? tokens.color.surface : tokens.color.surfaceAlt, verticalAlign: 'top' }}>
                             <TableCell sx={{ py: 1.5 }}>
@@ -419,58 +554,28 @@ export default function CollectorsPage() {
 
                             <TableCell align="center" sx={{ py: 1.5 }}>
                               <Chip
-                                label={c.is_active === false ? 'Inactive' : 'Active'}
+                                label={count}
                                 size="small"
-                                sx={{
-                                  fontWeight: 700, fontSize: '0.7rem',
-                                  bgcolor: c.is_active === false ? tokens.color.dangerPale : tokens.color.primaryPale,
-                                  color: c.is_active === false ? tokens.color.danger : tokens.color.primary,
-                                }}
+                                sx={{ fontWeight: 700, fontSize: '0.75rem', minWidth: 36 }}
                               />
                             </TableCell>
 
-                            <TableCell sx={{ py: 1.5, minWidth: 200 }}>
-                              <Box display="flex" gap={1} alignItems="flex-start">
-                                <FormControl size="small" sx={{ minWidth: 140 }}>
-                                  <Select
-                                    displayEmpty
-                                    value={bulkTargetByCollector[c.id] ?? ''}
-                                    onChange={(e) => handleBulkTargetChange(c.id, Number(e.target.value))}
-                                    sx={{ borderRadius: tokens.radius.md, fontSize: '0.8rem', bgcolor: tokens.color.surface }}
-                                  >
-                                    <MenuItem value="" disabled>
-                                      <em>Select collector</em>
-                                    </MenuItem>
-                                    {collectors
-                                      .filter((other) => other.id !== c.id)
-                                      .map((other) => (
-                                        <MenuItem key={other.id} value={other.id}>{other.name}</MenuItem>
-                                      ))}
-                                  </Select>
-                                </FormControl>
-                                <Tooltip title={`Move every member currently under ${c.name}`}>
-                                  <span>
-                                    <Button
-                                      variant="outlined"
-                                      size="small"
-                                      startIcon={bulkLoading[c.id] ? <CircularProgress size={14} /> : <GroupsOutlined sx={{ fontSize: 16 }} />}
-                                      onClick={() => handleBulkMove(c)}
-                                      disabled={bulkLoading[c.id] || !bulkTargetByCollector[c.id]}
-                                      sx={{
-                                        textTransform: 'none', fontWeight: 700, borderRadius: tokens.radius.md,
-                                        fontSize: '0.75rem', borderColor: tokens.color.border, color: tokens.color.textMid,
-                                        whiteSpace: 'nowrap',
-                                      }}
-                                    >
-                                      Move All
-                                    </Button>
-                                  </span>
-                                </Tooltip>
-                              </Box>
-                              {bulkError[c.id] && (
-                                <Typography sx={{ fontSize: '0.72rem', color: tokens.color.danger, mt: 0.5 }}>
-                                  {bulkError[c.id]}
-                                </Typography>
+                            <TableCell align="center" sx={{ py: 1.5 }}>
+                              {isEditing ? (
+                                <FormControlLabel
+                                  control={<Switch size="small" checked={editActive} onChange={(e) => setEditActive(e.target.checked)} />}
+                                  label={<Typography sx={{ fontSize: '0.75rem' }}>{editActive ? 'Active' : 'Inactive'}</Typography>}
+                                />
+                              ) : (
+                                <Chip
+                                  label={c.is_active === false ? 'Inactive' : 'Active'}
+                                  size="small"
+                                  sx={{
+                                    fontWeight: 700, fontSize: '0.7rem',
+                                    bgcolor: c.is_active === false ? tokens.color.dangerPale : tokens.color.primaryPale,
+                                    color: c.is_active === false ? tokens.color.danger : tokens.color.primary,
+                                  }}
+                                />
                               )}
                             </TableCell>
 
@@ -485,9 +590,30 @@ export default function CollectorsPage() {
                                   </IconButton>
                                 </Box>
                               ) : (
-                                <IconButton size="small" onClick={() => startEdit(c)} sx={{ color: tokens.color.primary }}>
-                                  <Edit sx={{ fontSize: 18 }} />
-                                </IconButton>
+                                <Box display="flex" gap={0.5} justifyContent="center">
+                                  <Tooltip title="Manage / move members">
+                                    <IconButton size="small" onClick={() => goManageMembers(c.id)} sx={{ color: tokens.color.primary }}>
+                                      <GroupsOutlined sx={{ fontSize: 19 }} />
+                                    </IconButton>
+                                  </Tooltip>
+                                  <Tooltip title="Edit collector">
+                                    <IconButton size="small" onClick={() => startEdit(c)} sx={{ color: tokens.color.primary }}>
+                                      <Edit sx={{ fontSize: 18 }} />
+                                    </IconButton>
+                                  </Tooltip>
+                                  <Tooltip title={hasMembers ? `Move its ${count} member${count !== 1 ? 's' : ''} to another collector first` : 'Delete collector'}>
+                                    <span>
+                                      <IconButton
+                                        size="small"
+                                        onClick={() => askDelete(c)}
+                                        disabled={hasMembers}
+                                        sx={{ color: tokens.color.danger }}
+                                      >
+                                        <DeleteOutline sx={{ fontSize: 19 }} />
+                                      </IconButton>
+                                    </span>
+                                  </Tooltip>
+                                </Box>
                               )}
                             </TableCell>
                           </TableRow>
@@ -501,129 +627,267 @@ export default function CollectorsPage() {
           </>
         )}
 
-        {/* ════════════════════════════════════════════════════════════ */}
-        {/* REASSIGN MEMBERS TAB (single member at a time)                */}
-        {/* ════════════════════════════════════════════════════════════ */}
+        {/* ═════════════════════ REASSIGN MEMBERS TAB ═════════════════════ */}
         {tab === 'reassign' && (
           <>
-            {reassignSuccess && (
-              <Alert severity="success" sx={{ mb: 2, borderRadius: tokens.radius.md }}>{reassignSuccess}</Alert>
+            <Card sx={{ borderRadius: tokens.radius.xl, p: 2.5, mb: 2.5, boxShadow: tokens.shadow.card }}>
+              <Box sx={{ display: 'flex', gap: 1.5, flexWrap: 'wrap', alignItems: 'center' }}>
+                <FormControl size="small" sx={{ minWidth: 240, flex: '1 1 240px' }}>
+                  <InputLabel>Collector</InputLabel>
+                  <Select
+                    label="Collector"
+                    value={selectedCollectorId}
+                    onChange={(e) => handleSelectCollector(e.target.value as number | '')}
+                    sx={{ borderRadius: tokens.radius.md, bgcolor: tokens.color.surface }}
+                  >
+                    {collectors.map((c) => (
+                      <MenuItem key={c.id} value={c.id}>
+                        {c.name} ({c.members_count ?? 0})
+                      </MenuItem>
+                    ))}
+                  </Select>
+                </FormControl>
+
+                <TextField
+                  placeholder="Search name, ID or phone…"
+                  value={memberSearch}
+                  onChange={(e) => setMemberSearch(e.target.value)}
+                  size="small"
+                  disabled={selectedCollectorId === ''}
+                  sx={{ flex: '1 1 240px' }}
+                  InputProps={{
+                    startAdornment: <InputAdornment position="start"><Search sx={{ color: tokens.color.textMuted, fontSize: 19 }} /></InputAdornment>,
+                    sx: inputSx,
+                  }}
+                />
+              </Box>
+            </Card>
+
+            {actionSuccess && (
+              <Alert severity="success" sx={{ mb: 2, borderRadius: tokens.radius.md }}>{actionSuccess}</Alert>
+            )}
+            {actionError && (
+              <Alert severity="error" sx={{ mb: 2, borderRadius: tokens.radius.md }} onClose={() => setActionError(null)}>
+                {actionError}
+              </Alert>
             )}
             {membersError && (
               <Alert severity="error" sx={{ mb: 2, borderRadius: tokens.radius.md }}>{membersError}</Alert>
             )}
+            {emptyNotice && (
+              <Alert
+                severity="info"
+                sx={{ mb: 2, borderRadius: tokens.radius.md }}
+                action={
+                  <Button color="inherit" size="small" onClick={() => askDelete(emptyNotice)} sx={{ textTransform: 'none', fontWeight: 700 }}>
+                    Delete collector
+                  </Button>
+                }
+              >
+                "{emptyNotice.name}" has no members left. You can delete it now.
+              </Alert>
+            )}
 
-            <TextField
-              fullWidth
-              placeholder="Search member by name or membership ID…"
-              value={memberSearch}
-              onChange={(e) => setMemberSearch(e.target.value)}
-              size="small"
-              sx={{ mb: 2.5 }}
-              InputProps={{
-                startAdornment: <InputAdornment position="start"><Search sx={{ color: tokens.color.textMuted, fontSize: 19 }} /></InputAdornment>,
-                sx: inputSx,
-              }}
-            />
+            {selectedCollectorId === '' ? (
+              <Paper sx={{ borderRadius: tokens.radius.xxl, boxShadow: tokens.shadow.card, py: 6, textAlign: 'center', color: tokens.color.textMuted }}>
+                <Typography>Select a collector to see and move its members.</Typography>
+              </Paper>
+            ) : (
+              <>
+                {/* Bulk toolbar */}
+                <Card sx={{ borderRadius: tokens.radius.xl, p: 2, mb: 2, boxShadow: tokens.shadow.card }}>
+                  <Box sx={{ display: 'flex', gap: 1.5, flexWrap: 'wrap', alignItems: 'center' }}>
+                    <FormControl size="small" sx={{ minWidth: 200 }}>
+                      <InputLabel>Move to</InputLabel>
+                      <Select
+                        label="Move to"
+                        value={bulkTarget}
+                        onChange={(e) => setBulkTarget(e.target.value as number | '')}
+                        sx={{ borderRadius: tokens.radius.md, bgcolor: tokens.color.surface }}
+                      >
+                        {targetOptions.map((c) => (
+                          <MenuItem key={c.id} value={c.id}>{c.name}</MenuItem>
+                        ))}
+                      </Select>
+                    </FormControl>
 
-            <Paper sx={{ borderRadius: tokens.radius.xxl, overflow: 'hidden', boxShadow: tokens.shadow.card }}>
-              <Box sx={{ px: 3, py: 2, borderBottom: `1px solid ${tokens.color.border}`, background: tokens.color.surfaceAlt }}>
-                <Typography sx={{ fontWeight: 700, fontSize: '1rem', color: tokens.color.textDark }}>
-                  Members
-                </Typography>
-              </Box>
+                    <Button
+                      variant="outlined"
+                      onClick={handleMoveSelected}
+                      disabled={actionLoading || bulkTarget === '' || checked.size === 0}
+                      sx={{ textTransform: 'none', fontWeight: 700, borderRadius: tokens.radius.md }}
+                    >
+                      Move selected ({checked.size})
+                    </Button>
 
-              {membersLoading ? (
-                <Box sx={{ display: 'flex', justifyContent: 'center', py: 5 }}>
-                  <CircularProgress size={32} sx={{ color: tokens.color.primary }} />
-                </Box>
-              ) : filteredMembers.length === 0 ? (
-                <Box sx={{ py: 6, textAlign: 'center', color: tokens.color.textMuted }}>
-                  <Typography>No members found.</Typography>
-                </Box>
-              ) : (
-                <TableContainer>
-                  <Table>
-                    <TableHead>
-                      <TableRow sx={{ background: tokens.color.surfaceAlt }}>
-                        <TableCell sx={{ fontWeight: 700, fontSize: '0.72rem', color: tokens.color.textMuted, textTransform: 'uppercase', borderBottom: `2px solid ${tokens.color.border}` }}>Member</TableCell>
-                        <TableCell sx={{ fontWeight: 700, fontSize: '0.72rem', color: tokens.color.textMuted, textTransform: 'uppercase', borderBottom: `2px solid ${tokens.color.border}` }}>Current Collector</TableCell>
-                        <TableCell sx={{ fontWeight: 700, fontSize: '0.72rem', color: tokens.color.textMuted, textTransform: 'uppercase', borderBottom: `2px solid ${tokens.color.border}` }}>Move To</TableCell>
-                        <TableCell align="center" sx={{ fontWeight: 700, fontSize: '0.72rem', color: tokens.color.textMuted, textTransform: 'uppercase', borderBottom: `2px solid ${tokens.color.border}` }}>Action</TableCell>
-                      </TableRow>
-                    </TableHead>
-                    <TableBody>
-                      {filteredMembers.map((m, idx) => (
-                        <TableRow key={m.id} sx={{ background: idx % 2 === 0 ? tokens.color.surface : tokens.color.surfaceAlt }}>
-                          <TableCell>
-                            <Box display="flex" alignItems="center" gap={1.25}>
-                              <Avatar sx={{ bgcolor: avatarColor(idx), width: 32, height: 32, fontSize: '0.8rem', fontWeight: 700 }}>
-                                {getInitials(m.full_name)}
-                              </Avatar>
-                              <Box>
-                                <Typography sx={{ fontWeight: 600, fontSize: '0.85rem', color: tokens.color.textDark }}>
-                                  {m.full_name}
-                                </Typography>
-                                <Typography sx={{ fontSize: '0.7rem', color: tokens.color.textMuted, fontFamily: 'monospace' }}>
-                                  {m.membership_id}
-                                </Typography>
-                              </Box>
-                            </Box>
-                          </TableCell>
-                          <TableCell>
-                            <Typography sx={{ fontSize: '0.8rem', color: tokens.color.textMid }}>
-                              {m.collector_name || '— none —'}
-                            </Typography>
-                          </TableCell>
-                          <TableCell sx={{ minWidth: 180 }}>
-                            <FormControl size="small" fullWidth>
-                              <Select
-                                displayEmpty
-                                value={pendingCollectorByMember[m.id] ?? ''}
-                                onChange={(e) => handlePendingChange(m.id, Number(e.target.value))}
-                                sx={{ borderRadius: tokens.radius.md, fontSize: '0.82rem', bgcolor: tokens.color.surface }}
-                              >
-                                <MenuItem value="" disabled>
-                                  <em>Select collector</em>
-                                </MenuItem>
-                                {collectors
-                                  .filter((c) => c.id !== m.collector_id)
-                                  .map((c) => (
-                                    <MenuItem key={c.id} value={c.id}>{c.name}</MenuItem>
-                                  ))}
-                              </Select>
-                            </FormControl>
-                            {reassignError[m.id] && (
-                              <Typography sx={{ fontSize: '0.72rem', color: tokens.color.danger, mt: 0.5 }}>
-                                {reassignError[m.id]}
-                              </Typography>
-                            )}
-                          </TableCell>
-                          <TableCell align="center">
-                            <Button
-                              variant="contained"
-                              size="small"
-                              onClick={() => handleReassign(m)}
-                              disabled={reassignLoading[m.id] || !pendingCollectorByMember[m.id]}
-                              sx={{
-                                bgcolor: tokens.color.primary, '&:hover': { bgcolor: tokens.color.secondary },
-                                textTransform: 'none', fontWeight: 700, borderRadius: tokens.radius.md,
-                                boxShadow: 'none', fontSize: '0.75rem', minWidth: 0, px: 1.5,
-                              }}
+                    <Button
+                      variant="outlined"
+                      onClick={handleMoveAll}
+                      disabled={actionLoading || bulkTarget === '' || (selectedCollector?.members_count ?? members.length) === 0}
+                      sx={{ textTransform: 'none', fontWeight: 700, borderRadius: tokens.radius.md }}
+                    >
+                      Move all ({selectedCollector?.members_count ?? members.length})
+                    </Button>
+
+                    <Box sx={{ flex: 1 }} />
+
+                    {pendingCount > 0 && (
+                      <>
+                        <Button
+                          onClick={() => setPending({})}
+                          disabled={actionLoading}
+                          sx={{ textTransform: 'none', fontWeight: 600, color: tokens.color.textMuted }}
+                        >
+                          Discard
+                        </Button>
+                        <Button
+                          variant="contained"
+                          onClick={handleSavePending}
+                          disabled={actionLoading}
+                          startIcon={actionLoading ? <CircularProgress size={14} color="inherit" /> : <Save sx={{ fontSize: 18 }} />}
+                          sx={{
+                            bgcolor: tokens.color.primary, '&:hover': { bgcolor: tokens.color.secondary },
+                            textTransform: 'none', fontWeight: 700, borderRadius: tokens.radius.md, boxShadow: 'none',
+                          }}
+                        >
+                          Save changes ({pendingCount})
+                        </Button>
+                      </>
+                    )}
+                  </Box>
+                </Card>
+
+                {/* Members table */}
+                <Paper sx={{ borderRadius: tokens.radius.xxl, overflow: 'hidden', boxShadow: tokens.shadow.card }}>
+                  <Box sx={{ px: 3, py: 2, borderBottom: `1px solid ${tokens.color.border}`, background: tokens.color.surfaceAlt }}>
+                    <Typography sx={{ fontWeight: 700, fontSize: '1rem', color: tokens.color.textDark }}>
+                      Members of {selectedCollector?.name}
+                      {!membersLoading && (
+                        <Typography component="span" sx={{ ml: 1, fontSize: '0.8rem', color: tokens.color.textMuted, fontWeight: 600 }}>
+                          ({members.length} shown)
+                        </Typography>
+                      )}
+                    </Typography>
+                  </Box>
+
+                  {membersLoading ? (
+                    <Box sx={{ display: 'flex', justifyContent: 'center', py: 5 }}>
+                      <CircularProgress size={32} sx={{ color: tokens.color.primary }} />
+                    </Box>
+                  ) : members.length === 0 ? (
+                    <Box sx={{ py: 6, textAlign: 'center', color: tokens.color.textMuted }}>
+                      <Typography>{debouncedSearch ? 'No members match your search.' : 'This collector has no members.'}</Typography>
+                    </Box>
+                  ) : (
+                    <TableContainer>
+                      <Table>
+                        <TableHead>
+                          <TableRow sx={{ background: tokens.color.surfaceAlt }}>
+                            <TableCell padding="checkbox" sx={{ borderBottom: `2px solid ${tokens.color.border}` }}>
+                              <Checkbox
+                                checked={allVisibleChecked}
+                                indeterminate={someVisibleChecked}
+                                onChange={toggleAllVisible}
+                              />
+                            </TableCell>
+                            <TableCell sx={headCellSx}>Member</TableCell>
+                            <TableCell sx={headCellSx}>Phone</TableCell>
+                            <TableCell sx={headCellSx}>Move this member to</TableCell>
+                          </TableRow>
+                        </TableHead>
+                        <TableBody>
+                          {members.map((m, idx) => (
+                            <TableRow
+                              key={m.id}
+                              selected={checked.has(m.id)}
+                              sx={{ background: idx % 2 === 0 ? tokens.color.surface : tokens.color.surfaceAlt }}
                             >
-                              {reassignLoading[m.id] ? <CircularProgress size={14} sx={{ color: '#fff' }} /> : 'Move'}
-                            </Button>
-                          </TableCell>
-                        </TableRow>
-                      ))}
-                    </TableBody>
-                  </Table>
-                </TableContainer>
-              )}
-            </Paper>
+                              <TableCell padding="checkbox">
+                                <Checkbox checked={checked.has(m.id)} onChange={() => toggleChecked(m.id)} />
+                              </TableCell>
+                              <TableCell>
+                                <Box display="flex" alignItems="center" gap={1.25}>
+                                  <Avatar sx={{ bgcolor: avatarColor(idx), width: 32, height: 32, fontSize: '0.8rem', fontWeight: 700 }}>
+                                    {getInitials(m.name || '?')}
+                                  </Avatar>
+                                  <Box>
+                                    <Box display="flex" alignItems="center" gap={0.75}>
+                                      <Typography sx={{ fontWeight: 600, fontSize: '0.85rem', color: tokens.color.textDark }}>
+                                        {m.name}
+                                      </Typography>
+                                      {!m.is_active_member && (
+                                        <Chip label="Inactive" size="small" sx={{ height: 18, fontSize: '0.65rem', fontWeight: 700 }} />
+                                      )}
+                                    </Box>
+                                    <Typography sx={{ fontSize: '0.7rem', color: tokens.color.textMuted, fontFamily: 'monospace' }}>
+                                      {m.membership_id}
+                                    </Typography>
+                                  </Box>
+                                </Box>
+                              </TableCell>
+                              <TableCell>
+                                <Typography sx={{ fontSize: '0.8rem', color: tokens.color.textMuted }}>
+                                  {m.phone_number || '—'}
+                                </Typography>
+                              </TableCell>
+                              <TableCell sx={{ minWidth: 200 }}>
+                                <FormControl size="small" fullWidth>
+                                  <Select
+                                    displayEmpty
+                                    value={pending[m.id] ?? ''}
+                                    onChange={(e) => handlePendingChange(m.id, e.target.value as number | '')}
+                                    sx={{
+                                      borderRadius: tokens.radius.md, fontSize: '0.82rem', bgcolor: tokens.color.surface,
+                                      ...(pending[m.id] ? { outline: `2px solid ${tokens.color.primaryLight}` } : {}),
+                                    }}
+                                  >
+                                    <MenuItem value=""><em>Keep here</em></MenuItem>
+                                    {targetOptions.map((c) => (
+                                      <MenuItem key={c.id} value={c.id}>{c.name}</MenuItem>
+                                    ))}
+                                  </Select>
+                                </FormControl>
+                              </TableCell>
+                            </TableRow>
+                          ))}
+                        </TableBody>
+                      </Table>
+                    </TableContainer>
+                  )}
+                </Paper>
+              </>
+            )}
           </>
         )}
       </Box>
+
+      {/* Shared confirm dialog */}
+      <Dialog open={!!confirm} onClose={closeConfirm} maxWidth="xs" fullWidth>
+        <DialogTitle sx={{ fontWeight: 700 }}>{confirm?.title}</DialogTitle>
+        <DialogContent>
+          <DialogContentText sx={{ fontSize: '0.9rem' }}>{confirm?.message}</DialogContentText>
+          {confirmError && (
+            <Alert severity="error" sx={{ mt: 2, borderRadius: tokens.radius.md }}>{confirmError}</Alert>
+          )}
+        </DialogContent>
+        <DialogActions sx={{ px: 3, pb: 2 }}>
+          <Button onClick={closeConfirm} disabled={confirmBusy} sx={{ textTransform: 'none', fontWeight: 600 }}>
+            Cancel
+          </Button>
+          <Button
+            variant="contained"
+            onClick={runConfirm}
+            disabled={confirmBusy}
+            startIcon={confirmBusy ? <CircularProgress size={14} color="inherit" /> : undefined}
+            sx={{
+              bgcolor: tokens.color.primary, '&:hover': { bgcolor: tokens.color.secondary },
+              textTransform: 'none', fontWeight: 700, boxShadow: 'none',
+            }}
+          >
+            {confirm?.confirmLabel}
+          </Button>
+        </DialogActions>
+      </Dialog>
     </Box>
   );
 }
