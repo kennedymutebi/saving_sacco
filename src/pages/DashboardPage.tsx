@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   AreaChart, Area, BarChart, Bar,
   XAxis, YAxis, Tooltip, ResponsiveContainer, Legend,
@@ -156,8 +156,12 @@ const SectionPaper = ({ title, children }: { title: string; children: React.Reac
 );
 
 interface BalanceModel {
-  monthDeposits: number;
-  monthWithdrawn: number;
+  // Deposits / withdrawn for the month come from the collector summary.
+  // They are display-only and may be null if that request failed.
+  monthDeposits: number | null;
+  monthWithdrawn: number | null;
+  // These three ALWAYS come from the same members snapshot, so
+  // broughtForward + monthNet === lifetimeBalance.
   monthNet: number;
   broughtForward: number;
   lifetimeBalance: number;
@@ -173,6 +177,11 @@ const toNum = (v: unknown) => {
   return Number.isFinite(n) ? n : 0;
 };
 
+// How long the tab must have been hidden before coming back triggers a refresh.
+const REFRESH_AFTER_HIDDEN_MS = 60000;
+// Wait this long after a 'savings-updated' event so many quick events = 1 refresh.
+const SAVINGS_UPDATED_DEBOUNCE_MS = 2000;
+
 const SavingsDashboard = () => {
   const [stats, setStats] = useState<DashboardStatsV2 | null>(null);
   const [savingsTrendData, setSavingsTrendData] = useState<SavingsTrend[]>([]);
@@ -181,6 +190,8 @@ const SavingsDashboard = () => {
   const [topSavers, setTopSavers] = useState<TopSaver[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  // Error from a background refresh. The old data stays on screen.
+  const [refreshError, setRefreshError] = useState<string | null>(null);
 
   const [activeCycleId, setActiveCycleId] = useState<string | null>(null);
 
@@ -193,62 +204,100 @@ const SavingsDashboard = () => {
   const [collectorLoading, setCollectorLoading] = useState(false);
   const [collectorError, setCollectorError] = useState<string | null>(null);
 
+  // ---- refs used to keep async work safe -------------------------------
+  // Request counters: when a newer request starts, answers of older requests are ignored.
+  const allDataReqRef = useRef(0);
+  const balancesReqRef = useRef(0);
+  const collectorReqRef = useRef(0);
+  // True once the dashboard has shown real data at least once.
+  const hasDataRef = useRef(false);
+  // Last cycle id we successfully got (used if the cycle request fails later).
+  const activeCycleIdRef = useRef<string | null>(null);
+  // Latest selected period, readable from long-lived listeners.
+  const collectorPeriodRef = useRef(collectorPeriod);
+  collectorPeriodRef.current = collectorPeriod;
+  // Refresh control.
+  const refreshTimerRef = useRef<number | null>(null);
+  const refreshInFlightRef = useRef(false);
+  const refreshQueuedRef = useRef(false);
+  const refreshAllRef = useRef<() => Promise<void>>(async () => {});
+  const hiddenAtRef = useRef<number | null>(null);
+
   const fetchAllData = useCallback(async () => {
-    setLoading(true);
-    setError(null);
+    const myId = ++allDataReqRef.current;
+    // Full-page spinner only on the very first load (or a manual retry with no data).
+    if (!hasDataRef.current) {
+      setLoading(true);
+      setError(null);
+    }
     try {
       const data = await dashboardService.getAllDashboardData();
+      if (myId !== allDataReqRef.current) return; // a newer request is running, ignore this old answer
       setStats(data.stats as DashboardStatsV2);
       setSavingsTrendData(data.trends);
       setWeeklyDeposits(data.weeklyDeposits);
       setRecentTransactions(data.transactions);
       setTopSavers(data.topSavers);
+      hasDataRef.current = true;
+      setError(null);
+      setRefreshError(null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to fetch dashboard data');
+      if (myId !== allDataReqRef.current) return;
+      const message = err instanceof Error ? err.message : 'Failed to fetch dashboard data';
+      if (hasDataRef.current) {
+        // Background refresh failed: keep showing the last good data.
+        console.error('Dashboard refresh failed', err);
+        setRefreshError(message);
+      } else {
+        setError(message);
+      }
     } finally {
-      setLoading(false);
+      if (myId === allDataReqRef.current) setLoading(false);
     }
   }, []);
 
   const fetchActiveCycleId = useCallback(async (): Promise<string | null> => {
     try {
       const cycle = await cyclesService.getActiveCycle();
+      activeCycleIdRef.current = cycle.id;
       setActiveCycleId(cycle.id);
       return cycle.id;
     } catch (err) {
       console.error('Failed to fetch active cycle', err);
-      setActiveCycleId(null);
-      return null;
+      // Do NOT reset to null: a single failed request must not turn the
+      // month figures into zeros. Keep the last known cycle.
+      return activeCycleIdRef.current;
     }
   }, []);
 
-  // FIXED: brought forward used to be derived as
-  // (all_time.net_balance - cycle.net_balance), two separately-fetched
-  // collector-summary aggregates. Whenever those two endpoints scoped
-  // entries even slightly differently (deactivated collectors,
-  // unassigned entries, adjustments), the subtraction produced a
-  // phantom balance with no real transaction behind it.
-  // Now brought_forward is summed directly off each member record —
-  // the same source ViewSavingsPage already uses and reconciles
-  // correctly — so it can never drift from reality.
+  // brought_forward is summed directly off each member record — the same
+  // source ViewSavingsPage uses and reconciles correctly. monthNet and the
+  // lifetime balance now come from that SAME snapshot, so the three numbers
+  // always add up (brought forward + this month = total).
   const fetchBalances = useCallback(async (cycleId: string | null) => {
     if (!cycleId) {
-      setBalances(null);
+      // No known cycle: nothing to show here, the page falls back to `stats`.
       return;
     }
+    const myId = ++balancesReqRef.current;
     try {
       setBalancesLoading(true);
-      const [cycleSummary, membersData] = await Promise.all([
-        collectorSummaryService.getAllCollectorsSummary({ type: 'cycle', cycleId }),
+      const [membersRes, cycleRes] = await Promise.allSettled([
         viewSavingsService.getMembersWithSavings(),
+        collectorSummaryService.getAllCollectorsSummary({ type: 'cycle', cycleId }),
       ]);
+      if (myId !== balancesReqRef.current) return; // stale answer
+
+      if (membersRes.status === 'rejected') throw membersRes.reason;
+      const membersData: any = membersRes.value;
 
       const raw: any[] = Array.isArray(membersData)
         ? membersData
-        : (membersData as any)?.members || (membersData as any)?.results || (membersData as any)?.data || [];
+        : membersData?.members || membersData?.results || membersData?.data || [];
 
-      let broughtForward = 0;
-      let lifetimeBalance = 0;
+      let bfSum = 0;
+      let monthNetSum = 0;
+      let reportedTotalSum = 0;
       for (const m of raw) {
         const bf = m.brought_forward ?? m.carry_forward;
         const thisMonth = toNum(
@@ -258,22 +307,38 @@ const SavingsDashboard = () => {
         const explicitTotal = m.total_balance ?? m.net_balance_lifetime ?? m.lifetime_balance;
         const bfNum = bf != null ? toNum(bf) : (explicitTotal != null ? toNum(explicitTotal) - thisMonth : 0);
         const totalNum = explicitTotal != null ? toNum(explicitTotal) : bfNum + thisMonth;
-        broughtForward += bfNum;
-        lifetimeBalance += totalNum;
+        bfSum += bfNum;
+        monthNetSum += thisMonth;
+        reportedTotalSum += totalNum;
       }
 
-      setBalances({
-        monthDeposits: cycleSummary.overall.total_saved,
-        monthWithdrawn: cycleSummary.overall.total_withdrawn,
-        monthNet: cycleSummary.overall.net_balance,
+      // Always add up by construction.
+      const lifetimeBalance = bfSum + monthNetSum;
+      if (Math.abs(lifetimeBalance - reportedTotalSum) > 1) {
+        console.warn('[Dashboard] member totals do not match brought_forward + this_month', {
+          broughtForward: bfSum,
+          monthNet: monthNetSum,
+          sumOfParts: lifetimeBalance,
+          reportedTotal: reportedTotalSum,
+        });
+      }
+
+      setBalances((prev) => ({
+        monthDeposits: cycleRes.status === 'fulfilled'
+          ? cycleRes.value.overall.total_saved
+          : prev?.monthDeposits ?? null,
+        monthWithdrawn: cycleRes.status === 'fulfilled'
+          ? cycleRes.value.overall.total_withdrawn
+          : prev?.monthWithdrawn ?? null,
+        monthNet: monthNetSum,
+        broughtForward: bfSum,
         lifetimeBalance,
-        broughtForward,
-      });
+      }));
     } catch (err) {
+      // Keep the previous balances instead of wiping them.
       console.error('Failed to fetch balance breakdown', err);
-      setBalances(null);
     } finally {
-      setBalancesLoading(false);
+      if (myId === balancesReqRef.current) setBalancesLoading(false);
     }
   }, []);
 
@@ -281,6 +346,7 @@ const SavingsDashboard = () => {
     periodType: 'today' | 'cycle' | 'all_time',
     cycleId: string | null,
   ) => {
+    const myId = ++collectorReqRef.current;
     try {
       setCollectorLoading(true);
       setCollectorError(null);
@@ -300,44 +366,98 @@ const SavingsDashboard = () => {
       }
 
       const { collectors, overall } = await collectorSummaryService.getAllCollectorsSummary(period);
+      if (myId !== collectorReqRef.current) return; // user switched tab or a newer request started
       setCollectorSummaries(collectors);
       setCollectorOverall(overall);
     } catch (err) {
+      if (myId !== collectorReqRef.current) return;
       setCollectorError(err instanceof Error ? err.message : 'Failed to fetch collector summaries');
     } finally {
-      setCollectorLoading(false);
+      if (myId === collectorReqRef.current) setCollectorLoading(false);
     }
   }, []);
 
+  // Wait a little, then refresh once. Many calls in a short time = one refresh.
+  const scheduleRefresh = useCallback((delayMs: number) => {
+    if (refreshTimerRef.current !== null) window.clearTimeout(refreshTimerRef.current);
+    refreshTimerRef.current = window.setTimeout(() => {
+      refreshTimerRef.current = null;
+      refreshAllRef.current();
+    }, delayMs);
+  }, []);
+
+  // Only one full refresh runs at a time. If another is asked for while one
+  // is running, it is queued and runs once after the current one finishes.
+  const refreshAll = useCallback(async () => {
+    if (refreshInFlightRef.current) {
+      refreshQueuedRef.current = true;
+      return;
+    }
+    refreshInFlightRef.current = true;
+    try {
+      await Promise.allSettled([
+        fetchAllData(),
+        (async () => {
+          const cycleId = await fetchActiveCycleId();
+          await Promise.allSettled([
+            fetchBalances(cycleId),
+            fetchCollectorSummaries(collectorPeriodRef.current, cycleId),
+          ]);
+        })(),
+      ]);
+    } finally {
+      refreshInFlightRef.current = false;
+      if (refreshQueuedRef.current) {
+        refreshQueuedRef.current = false;
+        scheduleRefresh(500);
+      }
+    }
+  }, [fetchActiveCycleId, fetchAllData, fetchBalances, fetchCollectorSummaries, scheduleRefresh]);
+
   useEffect(() => {
+    refreshAllRef.current = refreshAll;
+  }, [refreshAll]);
+
+  // First load.
+  useEffect(() => {
+    fetchAllData();
     (async () => {
       const cycleId = await fetchActiveCycleId();
-      fetchAllData();
       fetchBalances(cycleId);
     })();
   }, [fetchActiveCycleId, fetchAllData, fetchBalances]);
 
+  // Collector table. For 'today' and 'all_time' the cycle id is not needed, so
+  // the cycle id arriving must not trigger a second identical fetch.
+  const cycleKey = collectorPeriod === 'cycle' ? activeCycleId : null;
   useEffect(() => {
-    fetchCollectorSummaries(collectorPeriod, activeCycleId);
-  }, [collectorPeriod, activeCycleId, fetchCollectorSummaries]);
+    fetchCollectorSummaries(collectorPeriod, cycleKey);
+  }, [collectorPeriod, cycleKey, fetchCollectorSummaries]);
 
+  // Refresh when savings change, or when the tab comes back after a while.
+  // Registered once; uses refs so it never needs to be re-registered.
   useEffect(() => {
-    const refreshAll = async () => {
-      const cycleId = await fetchActiveCycleId();
-      fetchAllData();
-      fetchBalances(cycleId);
-      fetchCollectorSummaries(collectorPeriod, cycleId);
+    const onSavingsUpdated = () => scheduleRefresh(SAVINGS_UPDATED_DEBOUNCE_MS);
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        hiddenAtRef.current = Date.now();
+        return;
+      }
+      const hiddenFor = hiddenAtRef.current ? Date.now() - hiddenAtRef.current : 0;
+      hiddenAtRef.current = null;
+      if (hiddenFor > REFRESH_AFTER_HIDDEN_MS) scheduleRefresh(500);
     };
-    const handleVisibility = () => {
-      if (document.visibilityState === 'visible') refreshAll();
-    };
-    window.addEventListener('savings-updated', refreshAll);
-    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('savings-updated', onSavingsUpdated);
+    document.addEventListener('visibilitychange', onVisibility);
     return () => {
-      window.removeEventListener('savings-updated', refreshAll);
-      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('savings-updated', onSavingsUpdated);
+      document.removeEventListener('visibilitychange', onVisibility);
+      if (refreshTimerRef.current !== null) {
+        window.clearTimeout(refreshTimerRef.current);
+        refreshTimerRef.current = null;
+      }
     };
-  }, [collectorPeriod, fetchActiveCycleId, fetchAllData, fetchBalances, fetchCollectorSummaries]);
+  }, [scheduleRefresh]);
 
   if (loading) {
     return (
@@ -378,23 +498,39 @@ const SavingsDashboard = () => {
     return (
       <Box sx={{ p: { xs: 2, sm: 4 }, background: tokens.color.bg, minHeight: '100vh' }}>
         <Alert severity="warning" sx={{ borderRadius: tokens.radius.md }}>
-          No dashboard data available
+          No dashboard data available so load again
         </Alert>
       </Box>
     );
   }
 
   const savingsThisMonth = stats.savings_this_month ?? balances?.monthDeposits ?? 0;
-  const lifetimeBalance = stats.lifetime_savings ?? balances?.lifetimeBalance ?? stats.total_savings;
-  const broughtForward = stats.brought_forward ?? balances?.broughtForward ?? 0;
-  const monthNet = balances?.monthNet ?? lifetimeBalance - broughtForward;
   const totalProfit = stats.total_profit;
 
-  const refreshNow = async () => {
-    const cycleId = await fetchActiveCycleId();
-    fetchAllData();
-    fetchBalances(cycleId);
-    fetchCollectorSummaries(collectorPeriod, cycleId);
+  // Brought forward, this month and total must come from ONE source,
+  // otherwise they can stop adding up when one request is slow or fails.
+  let broughtForward: number;
+  let monthNet: number;
+  let lifetimeBalance: number;
+  if (balances) {
+    // Preferred: one members snapshot (same as the Member Savings page).
+    broughtForward = balances.broughtForward;
+    monthNet = balances.monthNet;
+    lifetimeBalance = balances.lifetimeBalance;
+  } else if (stats.lifetime_savings != null && stats.brought_forward != null) {
+    // Fallback 1: both values come from the stats response.
+    lifetimeBalance = stats.lifetime_savings;
+    broughtForward = stats.brought_forward;
+    monthNet = lifetimeBalance - broughtForward;
+  } else {
+    // Fallback 2: only the plain total is known.
+    lifetimeBalance = stats.total_savings;
+    broughtForward = 0;
+    monthNet = lifetimeBalance;
+  }
+
+  const refreshNow = () => {
+    refreshAll();
   };
 
   return (
@@ -435,6 +571,16 @@ const SavingsDashboard = () => {
       </Box>
 
       <Box sx={{ px: { xs: 2, sm: 3, md: 4 }, py: 3, maxWidth: '100%', boxSizing: 'border-box', overflowX: 'hidden' }}>
+        {refreshError && (
+          <Alert
+            severity="warning"
+            onClose={() => setRefreshError(null)}
+            sx={{ mb: 2, borderRadius: tokens.radius.md }}
+          >
+            Couldn't refresh the latest data. Showing the last loaded values.
+          </Alert>
+        )}
+
         <Card
           sx={{
             borderRadius: tokens.radius.xl,
@@ -456,7 +602,7 @@ const SavingsDashboard = () => {
           </Typography>
           <Typography sx={{ fontSize: '0.8rem', opacity: 0.85, mb: 0.75 }}>
             Deposits received this month
-            {balances ? ` · ${formatCurrency(balances.monthWithdrawn)} withdrawn` : ''}
+            {balances && balances.monthWithdrawn != null ? ` · ${formatCurrency(balances.monthWithdrawn)} withdrawn` : ''}
           </Typography>
           <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75 }}>
             {stats.growth_percentage >= 0
