@@ -1,5 +1,5 @@
 :root {
-  font-family: system-ui, Avenir, Helvetica, Arial, sans-serif;
+  font-family: 'Poppins', 'Segoe UI', system-ui, sans-serif;
   line-height: 1.5;
   font-weight: 400;
 
@@ -105,4 +105,26 @@ button:focus-visible {
   button {
     background-color: #f9f9f9;
   }
+}
+
+/* ── App Toast Notifications ───────────────────────────────────────────────── */
+@keyframes hh-toast-progress {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
+}
+
+.hh-toast-progress {
+  transform-origin: left center;
+  animation-name: hh-toast-progress;
+  animation-timing-function: linear;
+  animation-fill-mode: forwards;
+}
+
+.hh-toast-stack:hover .hh-toast-progress,
+.hh-toast-card:hover .hh-toast-progress {
+  animation-play-state: paused;
 }

@@ -1,4 +1,5 @@
 // src/services/cyclesService.ts
+import API_BASE_URL from '../config/apiClient';
 
 export interface SavingsCycle {
   id: string;
@@ -39,8 +40,6 @@ export interface CycleClosePreview {
   total_fees: number;
   members_count: number;
 }
-
-const API_BASE_URL = 'http://84.247.171.71:8082';
 
 class CyclesService {
   private getAuthToken(): string | null {

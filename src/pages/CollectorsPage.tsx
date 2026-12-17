@@ -35,9 +35,10 @@ import {
   DialogActions,
 } from '@mui/material';
 import {
-  Add, Search, NotificationsNone, PersonPin, SwapHoriz,
+  Add, Search, PersonPin, SwapHoriz,
   Edit, Save, Close, GroupsOutlined, DeleteOutline,
 } from '@mui/icons-material';
+import { AdminNotificationBell } from '../components/AdminNotificationBell';
 
 import { tokens, avatarColor } from '../config/theme';
 import { collectorsService } from '../services/collectorsService';
@@ -397,7 +398,7 @@ export default function CollectorsPage() {
         <Typography sx={{ fontWeight: 700, fontSize: '1.15rem', color: tokens.color.textDark }}>
           Collectors
         </Typography>
-        <IconButton sx={{ color: tokens.color.textMid }}><NotificationsNone /></IconButton>
+        <AdminNotificationBell />
       </Box>
 
       <Box sx={{ px: { xs: 2, sm: 3, md: 4 }, pt: 2.5, pb: 4 }}>

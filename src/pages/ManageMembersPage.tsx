@@ -4,17 +4,19 @@ import React, { useState, useEffect } from 'react';
 import {
   Box, Card, Typography, TextField, InputAdornment, Button, Chip,
   Table, TableBody, TableCell, TableContainer, TableHead, TableRow,
-  Paper, Modal, Avatar, Container, CircularProgress, Alert, Snackbar,
+  Paper, Modal, Avatar, Container, CircularProgress, Alert,
   Dialog, DialogTitle, DialogContent, DialogContentText, DialogActions,
-  Select, MenuItem, FormControl, InputLabel, FormHelperText
+  Select, MenuItem, FormControl, InputLabel, FormHelperText,
+  IconButton, Tooltip
 } from '@mui/material';
 import {
   Search, Add, Person, Close, Save, Edit, Delete, Phone, Home,
-  Refresh, Warning, Groups
+  Refresh, Warning, Groups, ContentCopy, CheckCircleOutline
 } from '@mui/icons-material';
 import { membersService } from '../services/membersService';
 import type { Member, Collector, CreateMemberData, UpdateMemberData } from '../services/membersService';
 import { tokens, avatarColor } from '../config/theme';
+import { formatToastError, notify } from '../utils/toast';
 
 interface FormData {
   first_name: string;
@@ -58,12 +60,12 @@ export default function AddMemberPage() {
   const [showForm, setShowForm] = useState(false);
   const [editingMember, setEditingMember] = useState<Member | null>(null);
   const [submitting, setSubmitting] = useState(false);
-  const [snackbar, setSnackbar] = useState({ open: false, message: '', severity: 'success' as 'success' | 'error' });
   const [formErrors, setFormErrors] = useState<Record<string, string>>({});
   const [deleteDialog, setDeleteDialog] = useState<{ open: boolean; member: Member | null }>({
     open: false,
     member: null,
   });
+  const [createdMember, setCreatedMember] = useState<Member | null>(null);
 
   // Quick-add collector dialog
   const [showCollectorDialog, setShowCollectorDialog] = useState(false);
@@ -90,8 +92,8 @@ export default function AddMemberPage() {
       setLoading(true);
       const data = await membersService.getAllMembers(query);
       setMembers(data);
-    } catch (err: any) {
-      showSnackbar(err.message || 'Failed to load members', 'error');
+    } catch (err: unknown) {
+      showSnackbar(formatToastError(err, 'Could not load members.'), 'error');
     } finally {
       setLoading(false);
     }
@@ -101,8 +103,8 @@ export default function AddMemberPage() {
     try {
       const data = await membersService.getCollectors();
       setCollectors(data);
-    } catch (err: any) {
-      showSnackbar(err.message || 'Failed to load collectors', 'error');
+    } catch (err: unknown) {
+      showSnackbar(formatToastError(err, 'Could not load collectors.'), 'error');
     }
   };
 
@@ -112,7 +114,21 @@ export default function AddMemberPage() {
   }, [search]);
 
   const showSnackbar = (message: string, severity: 'success' | 'error') => {
-    setSnackbar({ open: true, message, severity });
+    if (severity === 'success') {
+      notify.success(message);
+    } else {
+      notify.error(message);
+    }
+  };
+
+  const handleCopyText = async (label: string, value?: string) => {
+    if (!value) return;
+    try {
+      await navigator.clipboard.writeText(value);
+      notify.success(`${label} copied: ${value}`);
+    } catch {
+      notify.warning(`Copy failed. Please copy the ${label.toLowerCase()} manually.`);
+    }
   };
 
   const handleOpenForm = (member: Member | null = null) => {
@@ -158,7 +174,7 @@ export default function AddMemberPage() {
   };
 
   const handleSaveMember = async () => {
-    if (!validateForm()) { showSnackbar('Please fix the errors in the form', 'error'); return; }
+    if (!validateForm()) { notify.warning('Please fix the form errors.'); return; }
     try {
       setSubmitting(true);
       if (editingMember) {
@@ -169,7 +185,7 @@ export default function AddMemberPage() {
           place_of_residence: formData.place_of_residence.trim(),
         };
         await membersService.updateMember(editingMember.id, payload);
-        showSnackbar('Member updated successfully', 'success');
+        showSnackbar('Member updated', 'success');
       } else {
         const payload: CreateMemberData = {
           first_name: formData.first_name.trim(),
@@ -178,27 +194,29 @@ export default function AddMemberPage() {
           place_of_residence: formData.place_of_residence.trim(),
           collector: Number(formData.collector),
         };
-        await membersService.createMember(payload);
-        showSnackbar('Member added successfully', 'success');
+        const created = await membersService.createMember(payload);
+        showSnackbar(
+          created.username
+            ? `Member added (Username: ${created.username})`
+            : 'Member added',
+          'success'
+        );
+        setCreatedMember(created);
       }
       handleCloseForm();
       await fetchMembers();
-    } catch (err: any) {
-      const errStr = err.message?.toLowerCase() || '';
-      let msg = 'Failed to save member';
+    } catch (err: unknown) {
+      const errStr = err instanceof Error ? err.message.toLowerCase() : '';
+      let msg = formatToastError(err, 'Could not save member.');
       if (errStr.includes('phone') && errStr.includes('already exists')) {
-        msg = 'This phone number is already registered';
+        msg = 'Phone number already registered.';
         setFormErrors({ phone_number: msg });
       } else if (errStr.includes('phone')) {
-        msg = 'Invalid phone number format';
+        msg = 'Invalid phone number format.';
         setFormErrors({ phone_number: msg });
       } else if (errStr.includes('collector')) {
-        msg = 'Please select a valid collector';
+        msg = 'Please select a valid collector.';
         setFormErrors({ collector: msg });
-      } else if (errStr.includes('network') || errStr.includes('fetch')) {
-        msg = 'Network error. Please check your internet connection.';
-      } else if (err.message) {
-        msg = err.message;
       }
       showSnackbar(msg, 'error');
     } finally {
@@ -217,10 +235,10 @@ export default function AddMemberPage() {
     try {
       setLoading(true);
       await membersService.deleteMember(member.id);
-      showSnackbar(`${member.full_name || 'Member'} deleted successfully`, 'success');
+      showSnackbar('Member deleted', 'success');
       await fetchMembers();
-    } catch (err: any) {
-      showSnackbar(err.message || 'Failed to delete member', 'error');
+    } catch (err: unknown) {
+      showSnackbar(formatToastError(err, 'Could not delete member.'), 'error');
     } finally {
       setLoading(false);
     }
@@ -258,9 +276,9 @@ export default function AddMemberPage() {
       // Auto-select the newly created collector in the member form
       setFormData((prev) => ({ ...prev, collector: String(created.id) }));
       setShowCollectorDialog(false);
-      showSnackbar(`Collector "${created.name}" added`, 'success');
-    } catch (err: any) {
-      setCollectorError(err.message || 'Failed to create collector');
+      showSnackbar('Collector added', 'success');
+    } catch (err: unknown) {
+      setCollectorError(formatToastError(err, 'Could not add collector.'));
     } finally {
       setCollectorSubmitting(false);
     }
@@ -375,7 +393,7 @@ export default function AddMemberPage() {
         {/* ── Search ──────────────────────────────────────────────────────────── */}
         <TextField
           fullWidth
-          placeholder="Search by name or phone number…"
+          placeholder="Search by name, username, membership ID or phone…"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
           sx={{ mb: 3, ...inputSx }}
@@ -423,7 +441,7 @@ export default function AddMemberPage() {
             <Table>
               <TableHead>
                 <TableRow sx={{ background: tokens.color.surfaceAlt }}>
-                  {['Member', 'Membership ID', 'Phone Number', 'Collector', 'Place of Residence', 'Date Joined', 'Actions'].map((h) => (
+                  {['Member', 'Membership ID', 'Username', 'Phone Number', 'Collector', 'Place of Residence', 'Date Joined', 'Actions'].map((h) => (
                     <TableCell
                       key={h}
                       align={h === 'Actions' ? 'center' : 'left'}
@@ -446,7 +464,7 @@ export default function AddMemberPage() {
               <TableBody>
                 {members.length === 0 ? (
                   <TableRow>
-                    <TableCell colSpan={7} align="center" sx={{ py: 6 }}>
+                    <TableCell colSpan={8} align="center" sx={{ py: 6 }}>
                       <Typography sx={{ color: tokens.color.textMuted, fontSize: '1rem' }}>No members found</Typography>
                     </TableCell>
                   </TableRow>
@@ -477,6 +495,41 @@ export default function AddMemberPage() {
                           size="small"
                           sx={{ bgcolor: tokens.color.primaryPale, color: tokens.color.primary, fontWeight: 700, fontSize: '0.85rem' }}
                         />
+                      </TableCell>
+
+                      <TableCell sx={{ py: 1.5 }}>
+                        {member.username ? (
+                          <Box sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.5 }}>
+                            <Typography
+                              component="span"
+                              sx={{
+                                fontFamily: 'monospace',
+                                fontWeight: 600,
+                                fontSize: '0.9rem',
+                                color: tokens.color.textDark,
+                                bgcolor: tokens.color.surfaceAlt,
+                                border: `1px solid ${tokens.color.border}`,
+                                px: 1,
+                                py: 0.25,
+                                borderRadius: tokens.radius.sm,
+                              }}
+                            >
+                              {member.username}
+                            </Typography>
+                            <Tooltip title="Copy username">
+                              <IconButton
+                                size="small"
+                                aria-label={`Copy username ${member.username}`}
+                                onClick={() => handleCopyText('Username', member.username)}
+                                sx={{ color: tokens.color.textMuted, '&:hover': { color: tokens.color.primary } }}
+                              >
+                                <ContentCopy sx={{ fontSize: 15 }} />
+                              </IconButton>
+                            </Tooltip>
+                          </Box>
+                        ) : (
+                          <Typography sx={{ fontSize: '0.85rem', color: tokens.color.textMuted }}>—</Typography>
+                        )}
                       </TableCell>
 
                       <TableCell sx={{ py: 1.5, fontFamily: 'monospace', fontSize: '0.95rem', color: tokens.color.textMid }}>
@@ -774,21 +827,113 @@ export default function AddMemberPage() {
         </DialogActions>
       </Dialog>
 
-      {/* ── Snackbar ─────────────────────────────────────────────────────────── */}
-      <Snackbar
-        open={snackbar.open}
-        autoHideDuration={6000}
-        onClose={() => setSnackbar({ ...snackbar, open: false })}
-        anchorOrigin={{ vertical: 'top', horizontal: 'right' }}
+      {/* ── Newly Created Member Credentials Dialog ─────────────────────────── */}
+      <Dialog
+        open={Boolean(createdMember)}
+        onClose={() => setCreatedMember(null)}
+        maxWidth="xs"
+        fullWidth
+        PaperProps={{ sx: { borderRadius: tokens.radius.xxl } }}
       >
-        <Alert
-          severity={snackbar.severity}
-          onClose={() => setSnackbar({ ...snackbar, open: false })}
-          sx={{ borderRadius: tokens.radius.md, fontSize: '0.95rem' }}
-        >
-          {snackbar.message}
-        </Alert>
-      </Snackbar>
+        <DialogTitle sx={{ display: 'flex', alignItems: 'center', gap: 1.25, pb: 1 }}>
+          <CheckCircleOutline sx={{ color: tokens.color.primary, fontSize: '1.6rem' }} />
+          <Typography sx={{ fontWeight: 700, fontSize: '1.15rem', color: tokens.color.textDark }}>
+            Member Registered
+          </Typography>
+        </DialogTitle>
+        <DialogContent>
+          <DialogContentText sx={{ fontSize: '0.95rem', color: tokens.color.textMid, mb: 2 }}>
+            Share these details with{' '}
+            <Box component="span" sx={{ fontWeight: 700, color: tokens.color.textDark }}>
+              {createdMember?.full_name}
+            </Box>{' '}
+            so they can activate and sign in to the mobile app:
+          </DialogContentText>
+
+          <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.5 }}>
+            <Box
+              sx={{
+                p: 1.5,
+                borderRadius: tokens.radius.md,
+                bgcolor: tokens.color.surfaceAlt,
+                border: `1px solid ${tokens.color.border}`,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 1,
+              }}
+            >
+              <Box>
+                <Typography variant="caption" sx={{ color: tokens.color.textMuted, fontWeight: 700 }}>
+                  MEMBERSHIP ID
+                </Typography>
+                <Typography sx={{ fontFamily: 'monospace', fontWeight: 700, fontSize: '1.05rem', color: tokens.color.primary }}>
+                  {createdMember?.membership_id}
+                </Typography>
+              </Box>
+              <Tooltip title="Copy Membership ID">
+                <IconButton
+                  size="small"
+                  onClick={() => handleCopyText('Membership ID', createdMember?.membership_id)}
+                  sx={{ color: tokens.color.primary }}
+                >
+                  <ContentCopy fontSize="small" />
+                </IconButton>
+              </Tooltip>
+            </Box>
+
+            <Box
+              sx={{
+                p: 1.5,
+                borderRadius: tokens.radius.md,
+                bgcolor: tokens.color.surfaceAlt,
+                border: `1px solid ${tokens.color.border}`,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 1,
+              }}
+            >
+              <Box>
+                <Typography variant="caption" sx={{ color: tokens.color.textMuted, fontWeight: 700 }}>
+                  USERNAME
+                </Typography>
+                <Typography sx={{ fontFamily: 'monospace', fontWeight: 700, fontSize: '1.05rem', color: tokens.color.textDark }}>
+                  {createdMember?.username || '—'}
+                </Typography>
+              </Box>
+              {createdMember?.username && (
+                <Tooltip title="Copy Username">
+                  <IconButton
+                    size="small"
+                    onClick={() => handleCopyText('Username', createdMember.username)}
+                    sx={{ color: tokens.color.primary }}
+                  >
+                    <ContentCopy fontSize="small" />
+                  </IconButton>
+                </Tooltip>
+              )}
+            </Box>
+          </Box>
+        </DialogContent>
+        <DialogActions sx={{ px: 3, pb: 2.5 }}>
+          <Button
+            onClick={() => setCreatedMember(null)}
+            variant="contained"
+            fullWidth
+            sx={{
+              bgcolor: tokens.color.primary,
+              '&:hover': { bgcolor: tokens.color.secondary },
+              fontWeight: 700,
+              borderRadius: tokens.radius.md,
+              textTransform: 'none',
+              boxShadow: 'none',
+            }}
+          >
+            Done
+          </Button>
+        </DialogActions>
+      </Dialog>
 
       {/* ── Delete Confirmation Dialog ────────────────────────────────────────── */}
       <Dialog

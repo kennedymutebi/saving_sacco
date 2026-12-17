@@ -9,6 +9,7 @@ import {
   keyframes,
 } from '@mui/material';
 import { Menu as MenuIcon } from '@mui/icons-material';
+import { AdminNotificationBell } from './AdminNotificationBell';
 
 // Animations
 const fadeIn = keyframes`
@@ -136,8 +137,10 @@ const Header: React.FC<HeaderProps> = ({ onMenuClick }) => {
           </Typography>
         </Box>
 
-        {/* Right Section - Placeholder for future actions */}
-        <Box sx={{ width: 48 }} />
+        {/* Right Section - Live Admin Notification Bell */}
+        <Box sx={{ display: 'flex', alignItems: 'center' }}>
+          <AdminNotificationBell />
+        </Box>
       </Toolbar>
     </StyledAppBar>
   );

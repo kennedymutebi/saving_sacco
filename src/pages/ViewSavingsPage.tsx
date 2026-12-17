@@ -5,11 +5,13 @@ import {
   Avatar, Button, CircularProgress, Alert, IconButton, Dialog,
   DialogTitle, DialogContent, DialogContentText, DialogActions, Tooltip,
 } from '@mui/material';
-import { Search, Person, Visibility, TrendingUp, ArrowBack, Edit, NotificationsNone } from '@mui/icons-material';
+import { Search, Person, Visibility, TrendingUp, ArrowBack, Edit } from '@mui/icons-material';
+import { AdminNotificationBell } from '../components/AdminNotificationBell';
 import { viewSavingsService } from '../services/viewSavingsService';
 import addSavingsService from '../services/addSavingsService';
 import { tokens, avatarColor } from '../config/theme';
 import BalanceBreakdown from '../components/BalanceBreakdown';
+import { kampalaCurrentMonthRange } from '../utils/kampalaDate';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 interface SavingsEntry {
@@ -119,6 +121,10 @@ export default function ViewSavingsPage() {
   const [detailLoading, setDetailLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
+  const defaultRange = kampalaCurrentMonthRange();
+  const [filterFrom, setFilterFrom] = useState<string>(defaultRange.from);
+  const [filterTo, setFilterTo] = useState<string>(defaultRange.to);
+  const [hasCustomRange, setHasCustomRange] = useState<boolean>(false);
 
   // One-click correction. NOTE: this now overwrites the entry in place via
   // updateSavingsEntry (PATCH /api/savings/{id}/), the endpoint that already
@@ -170,8 +176,8 @@ export default function ViewSavingsPage() {
    * B/F = Total - This Month, so the three always reconcile.
    * Also syncs that member's row in the list.
    */
-    const loadDetail = async (memberId: number) => {
-    const detail: any = await viewSavingsService.getMemberSavingsDetail(memberId);
+    const loadDetail = async (memberId: number, from?: string, to?: string) => {
+    const detail: any = await viewSavingsService.getMemberSavingsDetail(memberId, from, to);
 
     const totalBalance = toNum(detail.net_balance_lifetime ?? detail.net_balance);
     const thisMonth = toNum(detail.total_this_month ?? detail.balance_this_month);
@@ -206,11 +212,46 @@ export default function ViewSavingsPage() {
       setDetailLoading(true);
       setError(null);
       setSuccess(null);
+      const cur = kampalaCurrentMonthRange();
+      setFilterFrom(cur.from);
+      setFilterTo(cur.to);
+      setHasCustomRange(false);
       setSelectedMember(member);
       await loadDetail(member.id);
       setShowSavingsView(true);
     } catch (err: any) {
       setError(err.message || 'Failed to load member savings details');
+    } finally {
+      setDetailLoading(false);
+    }
+  };
+
+  const handleFilterDetailDates = async (nextFrom: string, nextTo: string) => {
+    if (!selectedMember) return;
+    setFilterFrom(nextFrom);
+    setFilterTo(nextTo);
+    setHasCustomRange(true);
+    try {
+      setDetailLoading(true);
+      await loadDetail(selectedMember.id, nextFrom, nextTo);
+    } catch (err: any) {
+      setError(err.message || 'Failed to filter savings entries');
+    } finally {
+      setDetailLoading(false);
+    }
+  };
+
+  const handleResetDetailDates = async () => {
+    if (!selectedMember) return;
+    const cur = kampalaCurrentMonthRange();
+    setFilterFrom(cur.from);
+    setFilterTo(cur.to);
+    setHasCustomRange(false);
+    try {
+      setDetailLoading(true);
+      await loadDetail(selectedMember.id);
+    } catch (err: any) {
+      setError(err.message || 'Failed to reload current month');
     } finally {
       setDetailLoading(false);
     }
@@ -312,7 +353,7 @@ export default function ViewSavingsPage() {
         <Typography sx={{ fontWeight: 700, fontSize: '1.15rem', color: tokens.color.textDark, fontFamily: tokens.font.base }}>
           {showSavingsView && selectedMember ? selectedMember.name : 'Member Savings'}
         </Typography>
-        <IconButton sx={{ color: tokens.color.textMid }} aria-label="Notifications"><NotificationsNone /></IconButton>
+        <AdminNotificationBell />
       </Box>
 
       <Box sx={{ px: { xs: 2, sm: 3, md: 4 }, py: 3, maxWidth: '100%', boxSizing: 'border-box', overflowX: 'hidden' }}>
@@ -455,10 +496,44 @@ export default function ViewSavingsPage() {
                 </Typography>
               )}
 
+              {/* Date range filter — defaults to current Africa/Kampala month */}
+              <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, flexWrap: 'wrap', mb: 2.5 }}>
+                <TextField
+                  label="From"
+                  type="date"
+                  size="small"
+                  value={filterFrom}
+                  onChange={(e) => handleFilterDetailDates(e.target.value, filterTo)}
+                  InputLabelProps={{ shrink: true }}
+                  sx={{ width: 160 }}
+                />
+                <TextField
+                  label="To"
+                  type="date"
+                  size="small"
+                  value={filterTo}
+                  onChange={(e) => handleFilterDetailDates(filterFrom, e.target.value)}
+                  InputLabelProps={{ shrink: true }}
+                  sx={{ width: 160 }}
+                />
+                {hasCustomRange && (
+                  <Button
+                    size="small"
+                    variant="outlined"
+                    onClick={handleResetDetailDates}
+                    sx={{ textTransform: 'none', fontWeight: 600, borderColor: tokens.color.border, color: tokens.color.primary }}
+                  >
+                    Back to This Month
+                  </Button>
+                )}
+              </Box>
+
               {/* Entries */}
               <Card sx={{ borderRadius: tokens.radius.xl, boxShadow: tokens.shadow.card, overflow: 'hidden', mb: 3 }}>
                 <Box sx={{ px: 3, py: 2, borderBottom: `1px solid ${tokens.color.border}`, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                  <Typography sx={{ fontWeight: 700, color: tokens.color.textDark, fontSize: '1rem' }}>This month's savings</Typography>
+                  <Typography sx={{ fontWeight: 700, color: tokens.color.textDark, fontSize: '1rem' }}>
+                    {hasCustomRange ? `Savings (${filterFrom} to ${filterTo})` : "This month's savings"}
+                  </Typography>
                   <Chip label={`${currentMonthEntries.length} ${currentMonthEntries.length === 1 ? 'entry' : 'entries'}`} size="small" sx={{ bgcolor: tokens.color.primaryPale, color: tokens.color.primary, fontWeight: 700, fontSize: '0.72rem' }} />
                 </Box>
 

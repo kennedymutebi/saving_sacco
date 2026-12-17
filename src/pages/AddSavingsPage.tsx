@@ -8,14 +8,16 @@ import {
 } from '@mui/material';
 import {
   Search, Add, Save, TrendingUp, Edit, Delete as DeleteIcon, KeyboardArrowDown,
-  KeyboardArrowUp, Message, CheckCircle, Cancel, NotificationsNone,
+  KeyboardArrowUp, Message, CheckCircle, Cancel,
   CalendarToday, Groups,
 } from '@mui/icons-material';
+import { AdminNotificationBell } from '../components/AdminNotificationBell';
 import { addSavingsService } from '../services/addSavingsService';
 import { viewSavingsService } from '../services/viewSavingsService';
 import type { Member, SavingsCycle } from '../services/addSavingsService';
 import { tokens, avatarColor } from '../config/theme';
 import BalanceBreakdown from '../components/BalanceBreakdown';
+import { kampalaTodayISO } from '../utils/kampalaDate';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -104,7 +106,7 @@ const toISODate = (s: string) => {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
 };
 
-const today = () => new Date().toISOString().split('T')[0];
+const today = () => kampalaTodayISO();
 const isCurrentMonth = (iso: string) => iso.slice(0, 7) === today().slice(0, 7);
 
 // ─── Main Page ────────────────────────────────────────────────────────────────
@@ -416,7 +418,7 @@ const loadMemberDetail = async (memberId: number) => {
             <Typography sx={{ fontSize: '0.72rem', color: tokens.color.textMuted }}>{activeCycle.name}</Typography>
           )}
         </Box>
-        <IconButton sx={{ color: tokens.color.textMid }} aria-label="Notifications"><NotificationsNone /></IconButton>
+        <AdminNotificationBell />
       </Box>
 
       {successMessage && (

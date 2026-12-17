@@ -6,6 +6,8 @@ import {
 import { dashboardService } from '../services/dashboardService';
 import { collectorSummaryService } from '../services/collectorSummaryService';
 import { cyclesService } from '../services/cyclesService';
+import { useRealtime } from '../hooks/useRealtime';
+import { resolveDashboardTotals } from '../utils/dashboardBalances';
 import { viewSavingsService } from '../services/viewSavingsService';
 import type {
   DashboardStats, SavingsTrend,
@@ -31,7 +33,8 @@ import TableRow from '@mui/material/TableRow';
 import Avatar from '@mui/material/Avatar';
 import Chip from '@mui/material/Chip';
 import IconButton from '@mui/material/IconButton';
-import { NotificationsNone, TrendingUp, TrendingDown, Refresh } from '@mui/icons-material';
+import { TrendingUp, TrendingDown, Refresh } from '@mui/icons-material';
+import { AdminNotificationBell } from '../components/AdminNotificationBell';
 
 type DashboardStatsV2 = DashboardStats & {
   savings_this_month?: number;
@@ -198,7 +201,7 @@ const SavingsDashboard = () => {
   const [balances, setBalances] = useState<BalanceModel | null>(null);
   const [balancesLoading, setBalancesLoading] = useState(false);
 
-  const [collectorPeriod, setCollectorPeriod] = useState<'today' | 'cycle' | 'all_time'>('today');
+  const [collectorPeriod, setCollectorPeriod] = useState<'today' | 'cycle'>('today');
   const [collectorSummaries, setCollectorSummaries] = useState<CollectorSummary[]>([]);
   const [collectorOverall, setCollectorOverall] = useState(ZERO_OVERALL);
   const [collectorLoading, setCollectorLoading] = useState(false);
@@ -343,7 +346,7 @@ const SavingsDashboard = () => {
   }, []);
 
   const fetchCollectorSummaries = useCallback(async (
-    periodType: 'today' | 'cycle' | 'all_time',
+    periodType: 'today' | 'cycle',
     cycleId: string | null,
   ) => {
     const myId = ++collectorReqRef.current;
@@ -354,8 +357,6 @@ const SavingsDashboard = () => {
       let period: SummaryPeriod;
       if (periodType === 'today') {
         period = { type: 'today' };
-      } else if (periodType === 'all_time') {
-        period = { type: 'all_time' };
       } else {
         if (!cycleId) {
           setCollectorSummaries([]);
@@ -434,6 +435,49 @@ const SavingsDashboard = () => {
     fetchCollectorSummaries(collectorPeriod, cycleKey);
   }, [collectorPeriod, cycleKey, fetchCollectorSummaries]);
 
+  // Live updates over WebSocket (or updated_since fallback) without page refresh.
+  useRealtime((event) => {
+    if (event.type === 'saving_created' || event.type === 'withdrawal_created') {
+      const d = event.data;
+      const rawId = String(d.id ?? '');
+      const amount = toNum(d.amount);
+      const isWithdrawal = event.type === 'withdrawal_created';
+      const txId = rawId ? `${isWithdrawal ? 'withdrawal' : 'deposit'}-${rawId}` : '';
+      const fullName = String(d.member_name ?? '').trim();
+      const [firstName = 'Member', ...rest] = fullName.split(/\s+/);
+      const lastName = rest.join(' ');
+      if (txId && amount > 0) {
+        const incoming: RecentTransaction = {
+          id: txId,
+          member: { first_name: firstName, last_name: lastName },
+          type: isWithdrawal ? 'Withdrawal' : 'Deposit',
+          amount,
+          status: 'completed',
+          date:
+            typeof d.date === 'string' && d.date
+              ? d.date
+              : new Date().toISOString().slice(0, 10),
+          created_at: event.timestamp ?? new Date().toISOString(),
+          comment: typeof d.reason === 'string' ? d.reason : '',
+        };
+        setRecentTransactions((prev) => {
+          if (prev.some((t) => t.id && t.id === incoming.id)) return prev;
+          return [incoming, ...prev].slice(0, 10);
+        });
+      }
+      scheduleRefresh(250);
+      return;
+    }
+
+    if (
+      event.type === 'saving_updated' ||
+      event.type === 'saving_deleted' ||
+      event.type === 'cycle_updated'
+    ) {
+      scheduleRefresh(250);
+    }
+  });
+
   // Refresh when savings change, or when the tab comes back after a while.
   // Registered once; uses refs so it never needs to be re-registered.
   useEffect(() => {
@@ -504,30 +548,14 @@ const SavingsDashboard = () => {
     );
   }
 
-  const savingsThisMonth = stats.savings_this_month ?? balances?.monthDeposits ?? 0;
+  const {
+    savingsThisMonth,
+    withdrawnThisMonth,
+    broughtForward,
+    monthNet,
+    lifetimeBalance,
+  } = resolveDashboardTotals(stats, balances);
   const totalProfit = stats.total_profit;
-
-  // Brought forward, this month and total must come from ONE source,
-  // otherwise they can stop adding up when one request is slow or fails.
-  let broughtForward: number;
-  let monthNet: number;
-  let lifetimeBalance: number;
-  if (balances) {
-    // Preferred: one members snapshot (same as the Member Savings page).
-    broughtForward = balances.broughtForward;
-    monthNet = balances.monthNet;
-    lifetimeBalance = balances.lifetimeBalance;
-  } else if (stats.lifetime_savings != null && stats.brought_forward != null) {
-    // Fallback 1: both values come from the stats response.
-    lifetimeBalance = stats.lifetime_savings;
-    broughtForward = stats.brought_forward;
-    monthNet = lifetimeBalance - broughtForward;
-  } else {
-    // Fallback 2: only the plain total is known.
-    lifetimeBalance = stats.total_savings;
-    broughtForward = 0;
-    monthNet = lifetimeBalance;
-  }
 
   const refreshNow = () => {
     refreshAll();
@@ -564,9 +592,7 @@ const SavingsDashboard = () => {
           >
             Refresh
           </Button>
-          <IconButton sx={{ color: tokens.color.textMid }} aria-label="Notifications">
-            <NotificationsNone />
-          </IconButton>
+          <AdminNotificationBell />
         </Box>
       </Box>
 
@@ -602,7 +628,7 @@ const SavingsDashboard = () => {
           </Typography>
           <Typography sx={{ fontSize: '0.8rem', opacity: 0.85, mb: 0.75 }}>
             Deposits received this month
-            {balances && balances.monthWithdrawn != null ? ` · ${formatCurrency(balances.monthWithdrawn)} withdrawn` : ''}
+            {withdrawnThisMonth != null ? ` · ${formatCurrency(withdrawnThisMonth)} withdrawn` : ''}
           </Typography>
           <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75 }}>
             {stats.growth_percentage >= 0
@@ -703,7 +729,7 @@ const SavingsDashboard = () => {
         </Box>
 
         <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', lg: 'repeat(2, 1fr)' }, gap: { xs: 2, sm: 2.5 }, mb: 3 }}>
-          <SectionPaper title="Recent Transactions">
+          <SectionPaper title="Recent Transactions (This Month)">
             {recentTransactions.length > 0 ? (
               <TableContainer sx={{ overflowX: 'hidden', width: '100%' }}>
                 <Table sx={{ tableLayout: 'fixed', width: '100%' }} size="small">
@@ -729,9 +755,11 @@ const SavingsDashboard = () => {
                     </TableRow>
                   </TableHead>
                   <TableBody>
-                    {recentTransactions.map((tx, idx) => (
+                    {recentTransactions.map((tx, idx) => {
+                      const isWithdrawal = tx.type?.toLowerCase() === 'withdrawal';
+                      return (
                       <TableRow
-                        key={idx}
+                        key={tx.id ?? idx}
                         sx={{
                           background: idx % 2 === 0 ? tokens.color.surface : tokens.color.surfaceAlt,
                           '&:hover': { background: tokens.color.primaryPale }, transition: 'background 0.15s',
@@ -742,21 +770,27 @@ const SavingsDashboard = () => {
                             <Avatar sx={{ bgcolor: avatarColor(idx), width: 30, height: 30, fontSize: '0.7rem', fontWeight: 700, flexShrink: 0 }}>
                               {getInitials(`${tx.member.first_name} ${tx.member.last_name}`)}
                             </Avatar>
-                            <Typography sx={{ fontSize: '0.82rem', fontWeight: 600, color: tokens.color.textDark, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                              {tx.member.first_name} {tx.member.last_name}
-                            </Typography>
+                            <Box sx={{ minWidth: 0 }}>
+                              <Typography sx={{ fontSize: '0.82rem', fontWeight: 600, color: tokens.color.textDark, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                {tx.member.first_name} {tx.member.last_name}
+                              </Typography>
+                              <Typography sx={{ fontSize: '0.68rem', fontWeight: 600, color: isWithdrawal ? tokens.color.danger : tokens.color.textMuted }}>
+                                {isWithdrawal ? 'Withdrawal' : 'Deposit'}
+                              </Typography>
+                            </Box>
                           </Box>
                         </TableCell>
                         <TableCell sx={{ py: 1.25 }}>
-                          <Typography sx={{ fontSize: '0.82rem', fontWeight: 700, color: tokens.color.success, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                            {formatCurrency(tx.amount)}
+                          <Typography sx={{ fontSize: '0.82rem', fontWeight: 700, color: isWithdrawal ? tokens.color.danger : tokens.color.success, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {isWithdrawal ? `-${formatCurrency(tx.amount)}` : formatCurrency(tx.amount)}
                           </Typography>
                         </TableCell>
                         <TableCell sx={{ py: 1.25, fontSize: '0.78rem', color: tokens.color.textMuted, display: { xs: 'none', sm: 'table-cell' }, whiteSpace: 'nowrap' }}>
                           {formatDate(tx.date)}
                         </TableCell>
                       </TableRow>
-                    ))}
+                      );
+                    })}
                   </TableBody>
                 </Table>
               </TableContainer>
@@ -819,7 +853,6 @@ const SavingsDashboard = () => {
             {([
               { key: 'today', label: 'Today' },
               { key: 'cycle', label: 'This Month' },
-              { key: 'all_time', label: 'All-Time' },
             ] as const).map((opt) => (
               <Button
                 key={opt.key}

@@ -2,6 +2,11 @@
 
 export interface DashboardStats {
   total_savings: number;
+  savings_this_month?: number;
+  withdrawn_this_month?: number;
+  brought_forward?: number;
+  net_this_month?: number;
+  lifetime_savings?: number;
   total_profit: number;
   profit_margin: number;
   active_members: number;
@@ -28,6 +33,7 @@ export interface WeeklyDeposit {
 }
 
 export interface RecentTransaction {
+  id?: string;
   member: {
     first_name: string;
     last_name: string;
@@ -36,6 +42,7 @@ export interface RecentTransaction {
   amount: number;
   status: string;
   date: string;
+  created_at?: string;
   comment: string;
 }
 

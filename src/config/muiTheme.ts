@@ -42,7 +42,7 @@ export const muiTheme = createTheme({
   },
 
   typography: {
-    fontFamily: tokens.font.base,
+    fontFamily: "'Poppins', 'Segoe UI', sans-serif",
     allVariants: {
       color: tokens.color.textDark,
     },

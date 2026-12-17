@@ -8,9 +8,10 @@ import {
   FormControl, InputLabel, List, ListItemButton, ListItemText,
 } from '@mui/material';
 import {
-  Search, Description, PictureAsPdf, TableChart, NotificationsNone,
+  Search, Description, PictureAsPdf, TableChart,
   CalendarToday, Person, Groups, DownloadDone,
 } from '@mui/icons-material';
+import { AdminNotificationBell } from '../components/AdminNotificationBell';
 
 import reportsService from '../services/reportsService';
 import type { SavingsCycle, MemberSearchResult, CollectorOption } from '../services/reportsService';
@@ -130,12 +131,12 @@ export default function ReportsPage() {
   const [collectors, setCollectors] = useState<CollectorOption[]>([]);
   const [collectorsLoading, setCollectorsLoading] = useState(true);
   const [selectedCollectorId, setSelectedCollectorId] = useState<string>('');
-  const [collectorCycleId, setCollectorCycleId] = useState<string>('all');
+  const [collectorCycleId, setCollectorCycleId] = useState<string>('active');
   const [collectorExcelLoading, setCollectorExcelLoading] = useState(false);
   const [collectorPdfLoading, setCollectorPdfLoading] = useState(false);
 
   // All-collectors state
-  const [allCollectorsCycleId, setAllCollectorsCycleId] = useState<string>('all');
+  const [allCollectorsCycleId, setAllCollectorsCycleId] = useState<string>('active');
   const [allCollectorsLoading, setAllCollectorsLoading] = useState(false);
 
   useEffect(() => {
@@ -188,9 +189,12 @@ export default function ReportsPage() {
     }
   };
 
+  const activeCycle = cycles.find((c) => c.status === 'active');
   const cycleIdParam = selectedCycleId === 'active' ? undefined : Number(selectedCycleId);
-  const collectorCycleIdParam = collectorCycleId === 'all' ? undefined : Number(collectorCycleId);
-  const allCollectorsCycleIdParam = allCollectorsCycleId === 'all' ? undefined : Number(allCollectorsCycleId);
+  const collectorCycleIdParam =
+    collectorCycleId === 'active' ? activeCycle?.id : Number(collectorCycleId);
+  const allCollectorsCycleIdParam =
+    allCollectorsCycleId === 'active' ? activeCycle?.id : Number(allCollectorsCycleId);
 
   return (
     <Box sx={{ minHeight: '100vh', bgcolor: tokens.color.bg, fontFamily: tokens.font.base }}>
@@ -203,7 +207,7 @@ export default function ReportsPage() {
         <Typography sx={{ fontWeight: 700, fontSize: '1.15rem', color: tokens.color.textDark }}>
           Reports
         </Typography>
-        <IconButton sx={{ color: tokens.color.textMid }}><NotificationsNone /></IconButton>
+        <AdminNotificationBell />
       </Box>
 
       {success && (
@@ -376,7 +380,7 @@ export default function ReportsPage() {
                 disabled={cyclesLoading}
                 sx={{ borderRadius: tokens.radius.md, fontSize: '0.85rem' }}
               >
-                <MenuItem value="all">All-time</MenuItem>
+                <MenuItem value="active">Active cycle (This Month)</MenuItem>
                 {cycles.map((c) => (
                   <MenuItem key={c.id} value={String(c.id)}>{c.name} ({c.status})</MenuItem>
                 ))}

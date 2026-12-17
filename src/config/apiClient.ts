@@ -6,12 +6,28 @@
  *  - Attaches the Bearer token to every request
  *  - Detects 401 (token expired) responses
  *  - Clears auth data and redirects to /login
- *
- * This solves the problem of expired tokens showing
- * errors instead of redirecting the user to login.
+ *  - Normalises network failures into a clear, user-friendly message
  */
 
-const API_BASE_URL = 'http://84.247.171.71:8082';
+const rawApiBaseUrl = import.meta.env.VITE_API_BASE_URL?.trim();
+
+if (!rawApiBaseUrl) {
+  throw new Error(
+    'Missing VITE_API_BASE_URL environment variable. Define VITE_API_BASE_URL in .env.local before running the app.'
+  );
+}
+
+const API_BASE_URL = rawApiBaseUrl.replace(/\/+$/, '');
+
+export class ApiError extends Error {
+  status?: number;
+
+  constructor(message: string, status?: number) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+  }
+}
 
 /**
  * Clears all auth data from localStorage and
@@ -55,21 +71,26 @@ export const apiRequest = async (
     if (!token) {
       // No token at all — send to login immediately
       handleTokenExpiry();
-      throw new Error('No authentication token found');
+      throw new ApiError('Session expired. Please sign in again.', 401);
     }
 
     headers['Authorization'] = `Bearer ${token}`;
   }
 
-  const response = await fetch(`${API_BASE_URL}${endpoint}`, {
-    ...options,
-    headers,
-  });
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE_URL}${endpoint}`, {
+      ...options,
+      headers,
+    });
+  } catch {
+    throw new ApiError('Connection error. Check your internet and try again.');
+  }
 
   // If backend says 401 (Unauthorized) — token expired or invalid
   if (response.status === 401 && requiresAuth) {
     handleTokenExpiry();
-    throw new Error('Session expired. Please log in again.');
+    throw new ApiError('Session expired. Please sign in again.', 401);
   }
 
   return response;

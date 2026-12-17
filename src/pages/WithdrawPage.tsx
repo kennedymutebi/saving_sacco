@@ -8,12 +8,14 @@ import {
 } from '@mui/material';
 import {
   Search, RemoveCircle, Save, Cancel, KeyboardArrowDown, KeyboardArrowUp,
-  NotificationsNone, AccountBalanceWallet, ReceiptLong,
+  AccountBalanceWallet, ReceiptLong,
 } from '@mui/icons-material';
+import { AdminNotificationBell } from '../components/AdminNotificationBell';
 import { withdrawService } from '../services/withdrawService';
 import type { Member, Withdrawal, MemberBalance } from '../services/withdrawService';
 import { tokens, avatarColor } from '../config/theme';
 import BalanceBreakdown from '../components/BalanceBreakdown';
+import { kampalaCurrentMonthRange, kampalaTodayISO } from '../utils/kampalaDate';
 
 /**
  * Withdrawal source rule (spec Section 8, still an OPEN client question):
@@ -101,10 +103,14 @@ export default function WithdrawPage() {
   const [formData, setFormData] = useState<{ [id: number]: { date: string; amount: string; reason: string } }>({});
   const [submitLoading, setSubmitLoading] = useState<{ [id: number]: boolean }>({});
   const [formError, setFormError] = useState<{ [id: number]: string | null }>({});
+  const defaultRange = kampalaCurrentMonthRange();
+  const [filterFrom, setFilterFrom] = useState<string>(defaultRange.from);
+  const [filterTo, setFilterTo] = useState<string>(defaultRange.to);
+  const [hasCustomRange, setHasCustomRange] = useState<boolean>(false);
 
   useEffect(() => { loadMembers(); }, []);
 
-  const today = () => new Date().toISOString().split('T')[0];
+  const today = () => kampalaTodayISO();
 
   const loadMembers = async () => {
     try {
@@ -123,14 +129,43 @@ export default function WithdrawPage() {
     }
   };
 
-  const loadMemberData = async (memberId: number) => {
+  const loadMemberData = async (
+    memberId: number,
+    fromOverride?: string,
+    toOverride?: string
+  ) => {
+    const useFrom = fromOverride !== undefined ? fromOverride : (hasCustomRange ? filterFrom : undefined);
+    const useTo = toOverride !== undefined ? toOverride : (hasCustomRange ? filterTo : undefined);
     const [balance, withdrawals] = await Promise.all([
       withdrawService.getMemberBalance(memberId) as Promise<MemberBalance>,
-      withdrawService.getWithdrawals(memberId),
+      withdrawService.getWithdrawals(memberId, useFrom, useTo),
     ]);
     setMembers((prev) => prev.map((m) =>
       m.id !== memberId ? m : { ...m, balanceLoaded: true, ...parseBalance(balance), withdrawals }
     ));
+  };
+
+  const handleApplyDateFilter = async (memberId: number, nextFrom: string, nextTo: string) => {
+    setFilterFrom(nextFrom);
+    setFilterTo(nextTo);
+    setHasCustomRange(true);
+    try {
+      await loadMemberData(memberId, nextFrom, nextTo);
+    } catch (err) {
+      console.error('Failed to filter withdrawals', err);
+    }
+  };
+
+  const handleResetCurrentMonth = async (memberId: number) => {
+    const cur = kampalaCurrentMonthRange();
+    setFilterFrom(cur.from);
+    setFilterTo(cur.to);
+    setHasCustomRange(false);
+    try {
+      await loadMemberData(memberId, undefined, undefined);
+    } catch (err) {
+      console.error('Failed to reload current month withdrawals', err);
+    }
   };
 
   const handleToggleExpand = async (memberId: number) => {
@@ -263,7 +298,7 @@ export default function WithdrawPage() {
         position: 'sticky', top: 0, zIndex: 100, boxShadow: '0 1px 4px rgba(45,106,79,0.06)',
       }}>
         <Typography sx={{ fontWeight: 700, fontSize: '1.15rem', color: tokens.color.textDark }}>Withdraw Savings</Typography>
-        <IconButton sx={{ color: tokens.color.textMid }} aria-label="Notifications"><NotificationsNone /></IconButton>
+        <AdminNotificationBell />
       </Box>
 
       {successMessage && (
@@ -483,15 +518,51 @@ export default function WithdrawPage() {
                                   </Card>
                                 )}
 
-                                <Box display="flex" justifyContent="space-between" alignItems="center" mb={1}>
-                                  <Typography sx={{ fontWeight: 700, fontSize: '0.85rem', color: tokens.color.textDark }}>Withdrawal History</Typography>
-                                  {member.balanceLoaded && (
-                                    <Chip
-                                      icon={<AccountBalanceWallet sx={{ fontSize: '0.9rem !important' }} />}
-                                      label={`${member.withdrawals.length} withdrawals`} size="small"
-                                      sx={{ bgcolor: tokens.color.dangerPale, color: tokens.color.danger, fontWeight: 700, fontSize: '0.72rem' }}
+                                <Box display="flex" justifyContent="space-between" alignItems="center" flexWrap="wrap" gap={1} mb={1.5}>
+                                  <Box display="flex" alignItems="center" gap={1}>
+                                    <Typography sx={{ fontWeight: 700, fontSize: '0.85rem', color: tokens.color.textDark }}>
+                                      {hasCustomRange ? 'Withdrawals (Filtered)' : 'Withdrawals (This Month)'}
+                                    </Typography>
+                                    {member.balanceLoaded && (
+                                      <Chip
+                                        icon={<AccountBalanceWallet sx={{ fontSize: '0.9rem !important' }} />}
+                                        label={`${member.withdrawals.length} withdrawals`} size="small"
+                                        sx={{ bgcolor: tokens.color.dangerPale, color: tokens.color.danger, fontWeight: 700, fontSize: '0.72rem' }}
+                                      />
+                                    )}
+                                  </Box>
+                                  <Box display="flex" alignItems="center" gap={1} flexWrap="wrap">
+                                    <TextField
+                                      label="From"
+                                      type="date"
+                                      size="small"
+                                      value={filterFrom}
+                                      onChange={(e) => handleApplyDateFilter(member.id, e.target.value, filterTo)}
+                                      InputLabelProps={{ shrink: true }}
+                                      sx={{ width: 145 }}
+                                      InputProps={{ sx: inputSx }}
                                     />
-                                  )}
+                                    <TextField
+                                      label="To"
+                                      type="date"
+                                      size="small"
+                                      value={filterTo}
+                                      onChange={(e) => handleApplyDateFilter(member.id, filterFrom, e.target.value)}
+                                      InputLabelProps={{ shrink: true }}
+                                      sx={{ width: 145 }}
+                                      InputProps={{ sx: inputSx }}
+                                    />
+                                    {hasCustomRange && (
+                                      <Button
+                                        size="small"
+                                        variant="text"
+                                        onClick={() => handleResetCurrentMonth(member.id)}
+                                        sx={{ textTransform: 'none', fontWeight: 600, color: tokens.color.primary }}
+                                      >
+                                        This Month
+                                      </Button>
+                                    )}
+                                  </Box>
                                 </Box>
 
                                 {!member.balanceLoaded ? (

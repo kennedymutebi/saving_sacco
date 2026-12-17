@@ -5,7 +5,7 @@ import {
   Box, Button, Card, Chip, Dialog, DialogActions, DialogContent, DialogTitle,
   IconButton, Stack, TextField, Typography, Table, TableBody, TableCell,
   TableContainer, TableHead, TableRow, Paper, Tooltip, CircularProgress,
-  Alert, Snackbar, MenuItem, InputAdornment, useMediaQuery, useTheme,
+  Alert, MenuItem, InputAdornment, useMediaQuery, useTheme,
 } from '@mui/material';
 import {
   Add as AddIcon,
@@ -18,14 +18,15 @@ import {
   Refresh as RefreshIcon,
   Delete as DeleteIcon,
   Replay as ReopenIcon,
-  NotificationsNone,
   TrendingUp,
 } from '@mui/icons-material';
+import { AdminNotificationBell } from '../components/AdminNotificationBell';
 import { format, parseISO, isValid } from 'date-fns';
 import { cyclesService } from '../services/cyclesService';
 import type { SavingsCycle, CreateCycleData, CycleClosePreview } from '../services/cyclesService';
 import { tokens } from '../config/theme';
 import { formatUGX } from '../components/BalanceBreakdown';
+import { formatToastError, notify } from '../utils/toast';
 
 const inputSx = {
   '& .MuiOutlinedInput-root': {
@@ -65,7 +66,6 @@ export default function MonthlySavingsPage() {
   const [endDate, setEndDate] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
-  const [snackbar, setSnackbar] = useState({ open: false, message: '', severity: 'success' as 'success' | 'error' });
   const [stats, setStats] = useState({ active: 0, upcoming: 0, closed: 0 });
 
   const [deleteDialog, setDeleteDialog] = useState<{ open: boolean; cycle: SavingsCycle | null }>({ open: false, cycle: null });
@@ -91,8 +91,8 @@ export default function MonthlySavingsPage() {
         const apiStats = await cyclesService.getCycleStatistics();
         setStats(apiStats);
       } catch { /* use calculated stats */ }
-    } catch (err: any) {
-      const msg = err.message || 'Failed to fetch cycles';
+    } catch (err: unknown) {
+      const msg = formatToastError(err, 'Could not load cycles.');
       setError(msg);
       showSnackbar(msg, 'error');
     } finally {
@@ -108,8 +108,13 @@ export default function MonthlySavingsPage() {
     });
   };
 
-  const showSnackbar = (message: string, severity: 'success' | 'error') =>
-    setSnackbar({ open: true, message, severity });
+  const showSnackbar = (message: string, severity: 'success' | 'error') => {
+    if (severity === 'success') {
+      notify.success(message);
+    } else {
+      notify.error(message);
+    }
+  };
 
   const activeCycle = months.find((m) => m.status === 'active') ?? null;
 
@@ -129,7 +134,7 @@ export default function MonthlySavingsPage() {
   };
 
   const handleCreateMonth = async () => {
-    if (!selectedDate) { showSnackbar('Please select a start date.', 'error'); return; }
+    if (!selectedDate) { notify.warning('Select a start date.'); return; }
     try {
       setSubmitting(true);
       const cycleData: CreateCycleData = {
@@ -139,11 +144,11 @@ export default function MonthlySavingsPage() {
         ...(endDate && { end_date: endDate }),
       };
       const result = await cyclesService.createCycle(cycleData);
-      showSnackbar(`Cycle "${result.name}" created.`, 'success');
+      showSnackbar(`Cycle "${result.name}" created`, 'success');
       handleCloseDialog();
       await fetchCycles();
-    } catch (err: any) {
-      showSnackbar(err.message || 'Failed to create cycle', 'error');
+    } catch (err: unknown) {
+      showSnackbar(formatToastError(err, 'Could not create cycle.'), 'error');
     } finally {
       setSubmitting(false);
     }
@@ -160,9 +165,11 @@ export default function MonthlySavingsPage() {
   const handleStartMonth = async (id: string) => {
     try {
       await cyclesService.partialUpdateCycle(id, { status: 'active' });
-      showSnackbar('Cycle started.', 'success');
+      showSnackbar('Cycle started', 'success');
       await fetchCycles();
-    } catch (err: any) { showSnackbar(err.message || 'Failed to start cycle', 'error'); }
+    } catch (err: unknown) {
+      showSnackbar(formatToastError(err, 'Could not start cycle.'), 'error');
+    }
   };
 
   // ── Close month: load preview, then confirm ───────────────────────────
@@ -198,10 +205,7 @@ export default function MonthlySavingsPage() {
     try {
       setClosing(true);
       await cyclesService.closeCycle(closeTarget.id);
-      showSnackbar(
-        `${closeTarget.name} closed. ${nextMonthName(closeTarget)} will show ${formatUGX(preview.closing_balance)} brought forward.`,
-        'success'
-      );
+      showSnackbar(`${closeTarget.name} closed`, 'success');
       setCloseTarget(null);
       setPreview(null);
       await fetchCycles();
@@ -217,9 +221,11 @@ export default function MonthlySavingsPage() {
     if (!window.confirm(`Reopen "${cycle.name}"?`)) return;
     try {
       await cyclesService.reopenCycle(cycle.id);
-      showSnackbar('Cycle reopened.', 'success');
+      showSnackbar('Cycle reopened', 'success');
       await fetchCycles();
-    } catch (err: any) { showSnackbar(err.message || 'Failed to reopen cycle', 'error'); }
+    } catch (err: unknown) {
+      showSnackbar(formatToastError(err, 'Could not reopen cycle.'), 'error');
+    }
   };
 
   const handleDeleteConfirm = async () => {
@@ -228,13 +234,10 @@ export default function MonthlySavingsPage() {
     setDeleteDialog({ open: false, cycle: null });
     try {
       await cyclesService.deleteCycle(id);
-      showSnackbar(`"${name}" deleted.`, 'success');
+      showSnackbar(`"${name}" deleted`, 'success');
       await fetchCycles();
-    } catch (err: any) {
-      // Server now guards this: "X has savings or withdrawals recorded
-      // and cannot be deleted." Show that message as-is rather than a
-      // generic one, since it explains exactly why it failed.
-      showSnackbar(err.message || 'Failed to delete cycle', 'error');
+    } catch (err: unknown) {
+      showSnackbar(formatToastError(err, 'Could not delete cycle.'), 'error');
     }
   };
 
@@ -311,7 +314,7 @@ export default function MonthlySavingsPage() {
           >
             Create New Cycle
           </Button>
-          <IconButton sx={{ color: tokens.color.textMid }} aria-label="Notifications"><NotificationsNone /></IconButton>
+          <AdminNotificationBell />
         </Box>
       </Box>
 
@@ -604,12 +607,6 @@ export default function MonthlySavingsPage() {
           <Button variant="contained" onClick={handleDeleteConfirm} sx={{ bgcolor: tokens.color.danger, '&:hover': { bgcolor: '#A93226' }, textTransform: 'none', fontWeight: 700, fontSize: '0.95rem', borderRadius: tokens.radius.md, boxShadow: 'none' }}>Delete</Button>
         </DialogActions>
       </Dialog>
-
-      <Snackbar open={snackbar.open} autoHideDuration={8000} onClose={() => setSnackbar((s) => ({ ...s, open: false }))} anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }}>
-        <Alert onClose={() => setSnackbar((s) => ({ ...s, open: false }))} severity={snackbar.severity} sx={{ width: '100%', borderRadius: tokens.radius.md, fontSize: '0.95rem' }}>
-          {snackbar.message}
-        </Alert>
-      </Snackbar>
     </Box>
   );
 }

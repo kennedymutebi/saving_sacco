@@ -1,7 +1,7 @@
 // src/services/viewSavingsService.ts
 import type { Member, SavingsEntry } from '../types/viewSavingsTypes';
 
-const API_BASE_URL = 'http://84.247.171.71:8082';
+import API_BASE_URL from '../config/apiClient';
 
 class ViewSavingsService {
   // Helper to get auth token
@@ -56,15 +56,24 @@ class ViewSavingsService {
     }
   }
 
-  // Get detailed savings for a specific member (current month)
-  async getMemberSavingsDetail(memberId: number): Promise<{
+  // Get detailed savings for a specific member (current month by default, or explicit date range)
+  async getMemberSavingsDetail(
+    memberId: number,
+    from?: string,
+    to?: string
+  ): Promise<{
     member: Member;
     current_month_entries: SavingsEntry[];
     current_month_total: number;
     month: string;
   }> {
     try {
-      const data = await this.fetchWithAuth(`/api/savings/view-savings/members/${memberId}/`);
+      const params = new URLSearchParams();
+      if (from) params.set('from', from);
+      if (to) params.set('to', to);
+      const qs = params.toString();
+      const suffix = qs ? `?${qs}` : '';
+      const data = await this.fetchWithAuth(`/api/savings/view-savings/members/${memberId}/${suffix}`);
       console.log('Member savings detail fetched successfully');
       return data;
     } catch (error) {

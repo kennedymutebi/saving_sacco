@@ -1,5 +1,5 @@
 import { Link, useNavigate, useLocation } from 'react-router-dom';
-import { toast } from 'react-hot-toast';
+import { notify } from '../utils/toast';
 import {
   Box,
   Button,
@@ -20,8 +20,12 @@ import {
   RemoveCircleOutline,
   Groups,
   Assessment,
+  VpnKey,
+  Forum,
+  Campaign,
 } from '@mui/icons-material';
 import { useAuth } from '../context/AuthContext';
+import { useAdminUnread } from '../context/AdminUnreadContext';
 
 // ─── Shared Design Tokens (same as ViewSavingsPage & SavingsDashboard) ────────
 const tokens = {
@@ -43,7 +47,7 @@ const tokens = {
     md: '12px',
     lg: '16px',
   },
-  font: "'Inter', 'Segoe UI', sans-serif",
+  font: "'Poppins', 'Segoe UI', sans-serif",
 };
 
 // ─── Nav items config ─────────────────────────────────────────────────────────
@@ -53,9 +57,12 @@ const NAV_ITEMS = [
   { id: 'AddSavingsPage',     label: 'Add Savings',     icon: Book,            to: '/dashboard/AddSavingsPage' },
   { id: 'WithdrawPage',       label: 'Withdraw',        icon: RemoveCircleOutline, to: '/dashboard/WithdrawPage' },
   { id: 'manage-members',     label: 'Add Member',      icon: People,          to: '/dashboard/manage-member' },
+  { id: 'member-codes',       label: 'Member Codes',    icon: VpnKey,          to: '/dashboard/member-codes' },
   { id: 'MonthlySavingsPage', label: 'Start the Month', icon: Description,     to: '/dashboard/MonthlySavingsPage' },
   { id: 'CollectorsPage',     label: 'Collectors',      icon: Groups,          to: '/dashboard/CollectorsPage' },
   { id: 'ReportsPage',        label: 'Reports',         icon: Assessment,      to: '/dashboard/ReportsPage' },
+  { id: 'messages',           label: 'Messages',        icon: Forum,           to: '/dashboard/messages' },
+  { id: 'notifications',      label: 'Notifications',   icon: Campaign,        to: '/dashboard/notifications' },
 ];
 
 // ─── Tab Component ─────────────────────────────────────────────────────────────
@@ -65,10 +72,11 @@ interface TabProps {
   IconComponent: React.ElementType;
   isActive: boolean;
   to: string;
+  badgeCount?: number;
   onClick: () => void;
 }
 
-const NavTab: React.FC<TabProps> = ({ label, IconComponent, isActive, to, onClick }) => (
+const NavTab: React.FC<TabProps> = ({ label, IconComponent, isActive, to, badgeCount = 0, onClick }) => (
   <Button
     component={Link}
     to={to}
@@ -134,6 +142,28 @@ const NavTab: React.FC<TabProps> = ({ label, IconComponent, isActive, to, onClic
     >
       {label}
     </Typography>
+    {badgeCount > 0 && (
+      <Box
+        component="span"
+        sx={{
+          ml: 'auto',
+          minWidth: 20,
+          height: 20,
+          px: 0.75,
+          borderRadius: '10px',
+          bgcolor: tokens.color.danger,
+          color: '#fff',
+          fontSize: '0.7rem',
+          fontWeight: 700,
+          display: 'inline-flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          flexShrink: 0,
+        }}
+      >
+        {badgeCount > 99 ? '99+' : badgeCount}
+      </Box>
+    )}
   </Button>
 );
 
@@ -148,6 +178,7 @@ const SideNavbar: React.FC<SideNavbarProps> = ({ sideNavActive, handleSideNavAct
   const navigate = useNavigate();
   const location = useLocation();
   const { logout } = useAuth();
+  const { unreadMessages, openResetRequests } = useAdminUnread();
 
   const isMobile = useMediaQuery(theme.breakpoints.down('md'));
   const isTablet = useMediaQuery(theme.breakpoints.between('md', 'lg'));
@@ -171,10 +202,10 @@ const SideNavbar: React.FC<SideNavbarProps> = ({ sideNavActive, handleSideNavAct
   const handleLogout = () => {
     try {
       logout();
-      toast.success('Logged out successfully');
+      notify.success('Signed out');
       navigate('/login', { replace: true });
     } catch {
-      toast.error('Error logging out');
+      notify.error('Could not sign out. Try again.');
     }
   };
 
@@ -314,6 +345,13 @@ const SideNavbar: React.FC<SideNavbarProps> = ({ sideNavActive, handleSideNavAct
             IconComponent={item.icon}
             isActive={active === item.id}
             to={item.to}
+            badgeCount={
+              item.id === 'messages'
+                ? unreadMessages
+                : item.id === 'member-codes'
+                ? openResetRequests
+                : 0
+            }
             onClick={handleActive}
           />
         ))}

@@ -1,6 +1,7 @@
 // src/services/collectorSummaryService.ts
 
-const API_BASE_URL = 'http://84.247.171.71:8082';
+import API_BASE_URL from '../config/apiClient';
+import { kampalaTodayISO } from '../utils/kampalaDate';
 
 export interface Collector {
   id: number;
@@ -64,7 +65,7 @@ class CollectorSummaryService {
   async getCollectorSummary(collectorId: number, period: SummaryPeriod): Promise<CollectorSummary> {
     let query = '';
     if (period.type === 'today') {
-      query = `?date=${new Date().toISOString().split('T')[0]}`;
+      query = `?date=${kampalaTodayISO()}`;
     } else if (period.type === 'cycle') {
       query = `?cycle=${period.cycleId}`;
     }

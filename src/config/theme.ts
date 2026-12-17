@@ -77,7 +77,7 @@ export const tokens = {
   },
 
   font: {
-    base: "'Inter', 'Segoe UI', sans-serif",
+    base: "'Poppins', 'Segoe UI', sans-serif",
   },
 } as const;
 

@@ -1,4 +1,5 @@
 // src/services/membersService.ts
+import API_BASE_URL from '../config/apiClient';
 
 export interface Collector {
   id: number;
@@ -11,6 +12,7 @@ export interface Collector {
 export interface Member {
   id: number;
   membership_id: string;
+  username?: string;
   full_name: string;
   email: string | null;
   phone_number: string | null;
@@ -43,8 +45,6 @@ export interface MembersListResponse {
   count: number;
   results: Member[];
 }
-
-const API_BASE_URL = 'http://84.247.171.71:8082';
 
 class MembersService {
   private getAuthToken(): string | null {

@@ -1,6 +1,6 @@
 // src/services/addSavingsService.ts
 
-const API_BASE_URL = 'http://84.247.171.71:8082';
+import API_BASE_URL from '../config/apiClient';
 
 export interface Member {
   id: number;

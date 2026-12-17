@@ -16,7 +16,7 @@
  * Tokens are stored in localStorage and managed centrally via apiClient.ts.
  */
 
-import { apiRequest } from '../config/apiClient';
+import { ApiError, apiRequest } from '../config/apiClient';
 import type {
   SignupRequest,
   ChangePasswordRequest,
@@ -39,26 +39,33 @@ class AuthService {
     const data = await response.json();
 
     if (!response.ok) {
+      if (response.status === 429) {
+        throw new ApiError('Too many requests. Please wait and try again.', 429);
+      }
+      if (response.status === 403) {
+        throw new ApiError("You don't have permission to sign in here.", 403);
+      }
+
       const errorMessage =
         data.detail || data.message || data.error ||
         (data.non_field_errors && data.non_field_errors[0]) ||
-        'Login failed';
+        'Sign in failed';
 
       if (errorMessage.toLowerCase().includes('not approved') ||
           errorMessage.toLowerCase().includes('pending approval')) {
-        throw new Error('Your account is pending approval. Please wait for an administrator to approve your account.');
+        throw new ApiError('Account pending admin approval.', response.status);
       }
 
       if (errorMessage.toLowerCase().includes('inactive') ||
           errorMessage.toLowerCase().includes('disabled')) {
-        throw new Error('Your account has been deactivated. Please contact support.');
+        throw new ApiError('Account deactivated. Contact support.', response.status);
       }
 
-      if (errorMessage.toLowerCase().includes('invalid')) {
-        throw new Error('Invalid email or password. Please check your credentials and try again.');
+      if (response.status === 401 || errorMessage.toLowerCase().includes('invalid')) {
+        throw new ApiError('Invalid email or password.', 401);
       }
 
-      throw new Error(errorMessage);
+      throw new ApiError(errorMessage, response.status);
     }
 
     // Tokens are nested under `tokens`, NOT top-level.

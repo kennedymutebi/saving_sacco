@@ -1,6 +1,6 @@
 // src/services/withdrawService.ts
 
-const API_BASE_URL = 'http://84.247.171.71:8082';
+import API_BASE_URL from '../config/apiClient';
 
 export interface Member {
   id: number;
@@ -153,8 +153,13 @@ class WithdrawService {
     return this.fetchWithAuth(`/api/savings/view-savings/members/${memberId}/`);
   }
 
-  async getWithdrawals(memberId?: number): Promise<Withdrawal[]> {
-    const query = memberId ? `?member=${memberId}` : '';
+  async getWithdrawals(memberId?: number, from?: string, to?: string): Promise<Withdrawal[]> {
+    const params = new URLSearchParams();
+    if (memberId) params.set('member', String(memberId));
+    if (from) params.set('from', from);
+    if (to) params.set('to', to);
+    const qs = params.toString();
+    const query = qs ? `?${qs}` : '';
     const data = await this.fetchWithAuth(`/api/savings/withdrawals/${query}`);
     if (Array.isArray(data)) return data;
     return data.results || [];

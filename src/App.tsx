@@ -1,5 +1,8 @@
 import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
+import { AppToaster } from './components/AppToaster';
 import { AuthProvider } from './context/AuthContext';
+import { RealtimeProvider } from './context/RealtimeContext';
+import { AdminUnreadProvider } from './context/AdminUnreadContext';
 import LoginPage from './pages/Login';
 
 import DashboardPage from './pages/DashboardPage';
@@ -15,12 +18,18 @@ import ForgotPassword from './pages/ForgotPassword';
 import WithdrawPage from './pages/WithdrawPage';
 import CollectorsPage from './pages/CollectorsPage';
 import ReportsPage from './pages/ReportsPage';
+import MemberCodesPage from './pages/MemberCodesPage';
+import MessagesPage from './pages/MessagesPage';
+import NotificationsPage from './pages/NotificationsPage';
 
 
 function App() {
   return (
     <AuthProvider>
-      <Router>
+      <RealtimeProvider>
+        <AdminUnreadProvider>
+          <AppToaster />
+          <Router>
         <Routes>
           {/* Public routes */}
           <Route path="/login" element={<LoginPage />} />
@@ -46,6 +55,9 @@ function App() {
             <Route path="ViewSavingsPage" element={<ViewSavingsPage />} />
             <Route path="AddSavingsPage" element={<AddSavingsPage />} />
             <Route path="manage-member" element={<ManageMembersPage />} />
+            <Route path="member-codes" element={<MemberCodesPage />} />
+            <Route path="messages" element={<MessagesPage />} />
+            <Route path="notifications" element={<NotificationsPage />} />
             <Route path="MonthlySavingsPage" element={<MonthlySavingsPage />} />
             <Route path="/dashboard/WithdrawPage" element={<WithdrawPage />} />
             <Route path="CollectorsPage" element={<CollectorsPage />} />
@@ -59,6 +71,8 @@ function App() {
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </Router>
+        </AdminUnreadProvider>
+      </RealtimeProvider>
     </AuthProvider>
   );
 }

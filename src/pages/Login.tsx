@@ -24,6 +24,7 @@ import {
 import { authService } from '../services/authService';
 import { useAuth } from '../context/AuthContext';
 import { tokens, avatarColor } from '../config/theme';
+import { formatToastError, notify } from '../utils/toast';
 
 
 export default function LoginPage() {
@@ -62,9 +63,12 @@ export default function LoginPage() {
       }
       // ⚠️ Previously navigated to '/verify-otp', which no longer exists
       // in the flow. Login is complete at this point — go to dashboard.
+      notify.success('Login successful');
       navigate('/dashboard', { replace: true });
-    } catch (err: any) {
-      setError(err.message || 'Login failed. Please check your credentials.');
+    } catch (err: unknown) {
+      const message = formatToastError(err, 'Invalid email or password.');
+      setError(message);
+      notify.error(message);
     } finally {
       setLoading(false);
     }

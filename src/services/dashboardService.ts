@@ -39,6 +39,23 @@ class DashboardService {
   }
 
   /**
+   * Fetches authoritative SACCO-wide balance breakdown summed from real records.
+   * Endpoint: GET /api/dashboard/balances/
+   */
+  async getDashboardBalances(): Promise<{
+    savings_this_month: number;
+    withdrawn_this_month: number;
+    brought_forward: number;
+    net_this_month: number;
+    lifetime_savings: number;
+  }> {
+    const response = await apiRequest('/api/dashboard/balances/');
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.detail || data.message || 'Failed to fetch balances');
+    return data;
+  }
+
+  /**
    * Fetches savings and profit trend data for the area chart.
    * Endpoint: GET /api/dashboard/trends/
    */
@@ -92,9 +109,10 @@ class DashboardService {
    * Each field falls back to null / empty array if its request fails.
    */
   async getAllDashboardData() {
-    const [stats, trends, weeklyDeposits, transactions, topSavers] =
+    const [stats, balances, trends, weeklyDeposits, transactions, topSavers] =
       await Promise.allSettled([
         this.getDashboardStats(),
+        this.getDashboardBalances(),
         this.getSavingsTrends(),
         this.getWeeklyDeposits(),
         this.getRecentTransactions(),
@@ -106,8 +124,13 @@ class DashboardService {
       throw new Error(stats.reason?.message || 'Failed to load dashboard stats');
     }
 
+    const mergedStats: DashboardStats =
+      balances.status === 'fulfilled'
+        ? { ...stats.value, ...balances.value }
+        : stats.value;
+
     return {
-      stats:          stats.value,
+      stats:          mergedStats,
       trends:         trends.status          === 'fulfilled' ? trends.value         : [],
       weeklyDeposits: weeklyDeposits.status  === 'fulfilled' ? weeklyDeposits.value : [],
       transactions:   transactions.status    === 'fulfilled' ? transactions.value   : [],
